@@ -39,8 +39,8 @@ except ImportError:
 # the env vars are API keys for PurpleAir and OpenWeatherMap, which are used to fetch air quality data
 
 MODEL_JSON_PATH = "trained_model.json"
-PURPLEAIR_API_READ_KEY = os.getenv("PURPLEAIR_API_KEY", "")
-OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY", "")
+# PURPLEAIR_API_READ_KEY = os.getenv("PURPLEAIR_API_KEY", "")
+# OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY", "")
 # manually set default API keys for PurpleAir and OpenWeatherMap if not found in environment variables
 MAX_SENSOR_AGE_SECONDS = 3600  # ignore PurpleAir sensors that have not reported in the last hour
 
