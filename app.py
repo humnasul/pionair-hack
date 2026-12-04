@@ -258,7 +258,7 @@ def fetch_purpleair_aqi(lat: float, lon: float) -> tuple[float, str, str, float,
     # define a search radius of 0.05 degrees (~5.5 km) around the user's location to find nearby PurpleAir sensors
     delta = 0.05
     params = {
-        "fields": "name,latitude,longitude,pm2.5_cf_1,humidity,last_seen,location_type",
+        "fields": "name,latitude,longitude,pm2.5_cf_1,pm2.5_10minute,humidity,last_seen,location_type",
         "location_type": 0,
         "nwlat": lat + delta,
         "nwlng": lon - delta,
@@ -287,7 +287,8 @@ def fetch_purpleair_aqi(lat: float, lon: float) -> tuple[float, str, str, float,
     # latitude and longitude of the user's location are compared to each sensor's coordinates to find the closest sensor
     for row in data_rows:
         # skip sensors with no PM2.5 reading or no recent update, so missing data is never treated as clean air (0.0)
-        if row[idx["pm2.5_cf_1"]] is None or row[idx["last_seen"]] is None:
+        if row[idx["pm2.5_10minute"]] is None or row[idx["last_seen"]] is None:
+
             continue
         if now - row[idx["last_seen"]] > MAX_SENSOR_AGE_SECONDS:
             continue
@@ -304,7 +305,7 @@ def fetch_purpleair_aqi(lat: float, lon: float) -> tuple[float, str, str, float,
 
     # get raw values
     sensor_name = closest_row[idx["name"]]
-    raw_pm25 = float(closest_row[idx["pm2.5_cf_1"]])
+    raw_pm25 = float(closest_row[idx["pm2.5_10minute"]])
     humidity = float(closest_row[idx["humidity"]] or 50.0)
 
     # EPA calibration formula for PM2.5 based on PurpleAir's raw readings and humidity, which adjusts the raw PM2.5 value to better match EPA's reference monitors
