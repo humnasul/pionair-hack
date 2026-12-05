@@ -11,6 +11,8 @@ PURPOSE OF THE FILE:
 - the air effect in the score is a published estimate (short-term PM2.5 and stroke admission or mortality, Shah et al.
   2015, RR 1.011 per 10 ug/m3), not a fitted or hand-picked weight; EPA-listed sensitive groups (age 65+ or heart
   disease) get one extra step of caution at AQI 101 and above
+- V2 UI: the Figma mascot illustrations drive the main visual. The 5-level backend score maps to an 8-band display
+  scale with 8 mascot variants; see LEVEL_TO_DISPLAY_BAND and LEVEL_HEADLINES.
 '''
 import http.server
 import json
@@ -27,7 +29,7 @@ import webbrowser
 try:
     from nyc_context import nyc_context
 except ImportError:
-    def nyc_context(lat, lon):
+    def nyc_context(lat, lon, zip_hint=None):
         return None
 
 try:
@@ -36,15 +38,13 @@ try:
 except ImportError:
     _dotenv_loaded = False  # python-dotenv not installed - run: pip install python-dotenv
 # Load environment variables from .env file if available, otherwise continue without it
-# the env vars are API keys for PurpleAir and OpenWeatherMap, which are used to fetch air quality data
 
 MODEL_JSON_PATH = "trained_model.json"
 PURPLEAIR_API_READ_KEY = os.getenv("PURPLEAIR_API_KEY", "")
 OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY", "")
-# manually set default API keys for PurpleAir and OpenWeatherMap if not found in environment variables
 MAX_SENSOR_AGE_SECONDS = 3600  # ignore PurpleAir sensors that have not reported in the last hour
 
-# if needed, print startup diagnostics to verify environment variables and working directory
+
 def _print_startup_diagnostics():
     print("-" * 60)
     print("STARTUP DIAGNOSTICS")
@@ -64,34 +64,25 @@ def _print_startup_diagnostics():
 # ------------------------------------------------------------------------------
 # 1. MODEL COEFFICIENT LOADER (only PM2.5 feeds the air term; NO2 and O3 are display-only)
 # ------------------------------------------------------------------------------
-# Fallback values mirror the current trained_model.json, so the app behaves the same even if that file is missing
 DEFAULT_INTERCEPT = -4.50
 DEFAULT_COEFS = {
     "age_over_40": 0.4125,
     "heart": 0.1033,
     "hypertension": 0.2944,
-    # Smoking is a three-level categorical (never / former / current). Former-smoker stroke
-    # risk returns to roughly the never-smoker baseline within ~5 years of quitting
-    # (Surgeon General reports; INTERSTROKE), so the two levels get very different weights.
-    # Each is anchored to literature and shrunk by 0.53 like the other pinned terms:
-    #   - current: ln(1.67) * 0.53 ~= 0.272 (INTERSTROKE OR ~1.67 for ischemic stroke)
-    #   - former:  ln(1.05) * 0.53 ~= 0.026 (near-baseline for long-quit smokers)
     "smoke_current": 0.272,
     "smoke_former": 0.026,
     "fam_stroke": 0.1783,
     "fam_smoke": 0.1097,
 }
-# Air term (published estimate, not fitted): Shah et al., BMJ 2015;350:h1295, short-term PM2.5 and stroke admission or
-# mortality, RR 1.011 per 10 ug/m3. Air at or below the reference level adds no risk.
 DEFAULT_AIR = {"pm25_log_rr_per_10ug": 0.01094, "reference_pm25": 5.0}
 INTERCEPT = DEFAULT_INTERCEPT
 COEFS = dict(DEFAULT_COEFS)
 AIR = dict(DEFAULT_AIR)
-if os.path.exists(MODEL_JSON_PATH): # if the trained_model.json file exists, load the model coefficients from it
+if os.path.exists(MODEL_JSON_PATH):
     with open(MODEL_JSON_PATH, "r", encoding="utf-8") as f:
         _loaded = json.load(f)
     INTERCEPT = _loaded.get("intercept", DEFAULT_INTERCEPT)
-    COEFS.update({k: v for k, v in _loaded.get("coefficients", {}).items() if k in DEFAULT_COEFS})  # missing ones keep defaults
+    COEFS.update({k: v for k, v in _loaded.get("coefficients", {}).items() if k in DEFAULT_COEFS})
     AIR.update(_loaded.get("air", {}))
     if "aqi_scaled" in _loaded.get("coefficients", {}):
         print("[NOTE] trained_model.json is from an older version with an AQI weight; that weight is ignored. "
@@ -104,8 +95,6 @@ if os.path.exists(MODEL_JSON_PATH): # if the trained_model.json file exists, loa
 else:
     print("[WARNING] trained_model.json not found - using the built-in default coefficients.")
 
-# thresholds for risk levels based on the model's predicted probability
-# these cutoffs are hand-chosen design thresholds (not derived from data and not clinically validated)
 LEVEL_THRESHOLDS = [
     (0.12, 5, "#ef4444", "Rest & Recharge Indoors", "🚨 High Environmental Caution", "Your body is working harder today due to outside air. Close windows, turn on indoor air cooling or filtering, and relax comfortably inside. If you feel sudden weakness, dizziness, or shortness of breath, please check in with a doctor or health professional right away."),
     (0.07, 4, "#f97316", "Stay Indoors or Mask Up", "⚠️ Elevated Indoor Caution", "Skip heavier outdoor tasks or workouts today. Stay comfortable inside with clean air, drink fresh water, and keep your regular prescriptions nearby."),
@@ -114,45 +103,66 @@ LEVEL_THRESHOLDS = [
     (0.00, 1, "#10b981", "Prime Conditions", "🌟 Clear Sailing", "Air is crisp and your personal baseline is calm. Enjoy the outdoors, open up the windows, and stay active!"),
 ]
 
-# AQI-band guardrails: the EPA AQI category sets the RANGE of alert levels that is allowed.
-# The model's score still decides where a person lands inside that range, but it can no longer make clean air
-# look alarming (e.g., Level 4 at AQI 20) or dangerous air look fine (e.g., Level 2 at AQI 250).
-# These ranges are a design rule anchored to the EPA AQI category cutoffs; they are not clinically validated.
 AQI_LEVEL_RANGES = [
-    # (highest AQI in the band, lowest allowed level, highest allowed level)
-    (50, 1, 2),             # Good
-    (100, 1, 3),            # Moderate
-    (150, 2, 4),            # Unhealthy for Sensitive Groups
-    (200, 3, 5),            # Unhealthy
-    (float("inf"), 4, 5),   # Very Unhealthy and Hazardous
+    (50, 1, 2),
+    (100, 1, 3),
+    (150, 2, 4),
+    (200, 3, 5),
+    (float("inf"), 4, 5),
 ]
 
-# the care-circle popup only appears when the air is at least this bad (AQI 101 = Unhealthy for Sensitive Groups)
 CARE_CIRCLE_MIN_AQI = 101
-
-# EPA sensitive groups for particle pollution include people with heart or lung disease, older adults, and children
-# (AirNow). The app only asks about age and heart disease, so those are the two it can use. The EPA gives no age for
-# "older adult"; 65 is a common convention and is an assumption here. Hypertension is not on the EPA list, so it is not used.
 SENSITIVE_MIN_AGE = 65
-# at or above this AQI, EPA guidance tells sensitive groups to act (Unhealthy for Sensitive Groups starts at 101)
 SENSITIVE_RULE_MIN_AQI = 101
 
-# lookup by level number: (lower probability cutoff, color, label, headline, advisory)
 LEVEL_INFO = {lvl: (thr, color, label, headline, advisory) for thr, lvl, color, label, headline, advisory in LEVEL_THRESHOLDS}
 
 
+# ------------------------------------------------------------------------------
+# V2 UI MAPPING: 5 backend levels -> 8-band display scale + friendly headlines
+# The backend's score (1-5) picks which of the 8 mascot variants to show and
+# where the "You" dot sits on the 8-segment scale.
+# ------------------------------------------------------------------------------
+LEVEL_TO_DISPLAY_BAND = {1: 1, 2: 3, 3: 5, 4: 7, 5: 8}
+
+LEVEL_HEADLINES = {
+    1: "Air quality is crystal clear. Get out there and make the most of it!",
+    2: "The air is decent today. Nothing to worry about, just keep an eye on it.",
+    3: "The air's getting a little funky. Maybe don't overdo it outside.",
+    4: "The air is pretty rough today. Best to keep outdoor time to a minimum.",
+    5: "Air quality is hazardous. Stay inside and keep windows closed.",
+}
+
+# Pollutant chip (small status pill under each tile). Thresholds roughly follow EPA/WHO ranges
+# for a quick-read label, not for the score.
+def pm25_chip(pm):
+    if pm is None: return {"cls": "muted", "txt": "N/A"}
+    if pm <= 9:    return {"cls": "good",      "txt": "Good"}
+    if pm <= 35:   return {"cls": "moderate",  "txt": "Moderate"}
+    if pm <= 55:   return {"cls": "sensitive", "txt": "Sensitive groups"}
+    return               {"cls": "rough",     "txt": "Unhealthy"}
+
+def ozone_chip(o3):
+    if o3 is None: return {"cls": "muted", "txt": "N/A"}
+    if o3 <= 108:  return {"cls": "good",      "txt": "Good"}
+    if o3 <= 140:  return {"cls": "moderate",  "txt": "Moderate"}
+    if o3 <= 170:  return {"cls": "sensitive", "txt": "Sensitive groups"}
+    return               {"cls": "rough",     "txt": "Unhealthy"}
+
+def no2_chip(no2):
+    if no2 is None: return {"cls": "muted", "txt": "N/A"}
+    if no2 <= 54:   return {"cls": "good",      "txt": "Good"}
+    if no2 <= 100:  return {"cls": "moderate",  "txt": "Moderate"}
+    if no2 <= 361:  return {"cls": "sensitive", "txt": "Sensitive groups"}
+    return                {"cls": "rough",     "txt": "Unhealthy"}
+
+
 def is_sensitive_group(age: float, heart: bool) -> bool:
-    """EPA-listed sensitive group that the app can identify: older adults or people with heart disease."""
     return bool(heart) or age >= SENSITIVE_MIN_AGE
 
 
 def apply_aqi_guardrails(model_level: int, aqi: float, sensitive: bool = False) -> int:
-    """Clamp the model's level into the range allowed for today's AQI band.
-
-    Sensitive groups also get one extra step at AQI 101 and above: their lowest allowed level is the band's lowest
-    level plus one (capped at 5), because EPA guidance tells them to take action earlier than everyone else.
-    """
-    aqi_whole = round(aqi)  # AQI is reported as a whole number
+    aqi_whole = round(aqi)
     for highest_aqi, lowest_level, highest_level in AQI_LEVEL_RANGES:
         if aqi_whole <= highest_aqi:
             level = max(lowest_level, min(highest_level, model_level))
@@ -163,8 +173,6 @@ def apply_aqi_guardrails(model_level: int, aqi: float, sensitive: bool = False) 
 
 
 def meter_probability(prob: float, level: int) -> float:
-    """Probability used only to place the thermometer pin, kept inside the displayed level's own band
-    so the pin always agrees with the label and color after a guardrail changes the level."""
     low = LEVEL_INFO[level][0]
     if level >= 5:
         return max(low, prob)
@@ -173,15 +181,12 @@ def meter_probability(prob: float, level: int) -> float:
 
 
 def should_alert_care_circle(level: int, aqi: float, aqi_estimated: bool = False) -> bool:
-    """Care-circle popup: Level 4 or 5 AND AQI at least 101, and never for a neighborhood-average estimate."""
     return level >= 4 and round(aqi) >= CARE_CIRCLE_MIN_AQI and not aqi_estimated
 
 
 # ------------------------------------------------------------------------------
 # 2. PURPLEAIR SENSOR INTEGRATION & EPA CALIBRATION
 # ------------------------------------------------------------------------------
- # Convert PM2.5 concentration (µg/m³) to EPA AQI using the standard breakpoints
- # pm2.5 values are converted to AQI values based on the EPA's defined breakpoints for air quality categories
 def pm25_to_aqi(pm: float) -> float:
     breakpoints = [
         (0.0, 9.0, 0.0, 50.0),
@@ -198,7 +203,7 @@ def pm25_to_aqi(pm: float) -> float:
             return round(((i_high - i_low) / (c_high - c_low)) * (pm - c_low) + i_low)
     return 500.0
 
-# Approximate inverse of pm25_to_aqi: used only when a PM2.5 value is not supplied (for example by tests)
+
 def aqi_to_pm25(aqi: float) -> float:
     breakpoints = [
         (0.0, 9.0, 0.0, 50.0),
@@ -216,8 +221,6 @@ def aqi_to_pm25(aqi: float) -> float:
     return 500.4
 
 
-# Map EPA AQI values to descriptive categories and colors
-# based on the EPA's Air Quality Index (AQI) scale, which categorizes air quality into six levels ranging from "Good" to "Hazardous"
 def get_epa_aqi_category(aqi: float) -> dict:
     if aqi <= 50:
         return {"category": "Fresh & Clean", "color": "#10b981", "bg": "#ecfdf5", "simple_desc": "Clean and fresh air. Perfect for outdoor fun."}
@@ -232,7 +235,7 @@ def get_epa_aqi_category(aqi: float) -> dict:
     else:
         return {"category": "Hazardous", "color": "#991b1b", "bg": "#fef2f2", "simple_desc": "Very heavy smoke conditions. Run indoor filtration continuously."}
 
-# get user's location coordinates (latitude, longitude) and display name using OpenStreetMap's Nominatim API
+
 def geocode_address(query: str) -> tuple[float, float, str]:
     encoded = urllib.parse.quote(query.strip())
     url = f"https://nominatim.openstreetmap.org/search?q={encoded}&format=json&limit=1&countrycodes=us"
@@ -250,12 +253,12 @@ def geocode_address(query: str) -> tuple[float, float, str]:
 
     return float(data[0]["lat"]), float(data[0]["lon"]), data[0]["display_name"]
 
-# get the nearest PurpleAir sensor's AQI, name, pollutant details, and humidity based on the user's coordinates
-def fetch_purpleair_aqi(lat: float, lon: float) -> tuple[float, str, str, float, float]:
+
+def fetch_purpleair_aqi(lat: float, lon: float) -> tuple[float, str, str, float, float, int]:
+    """Returns (aqi, sensor_name, pollutant_display, epa_pm25, humidity, seconds_since_update)."""
     if not PURPLEAIR_API_READ_KEY:
         raise ValueError("PurpleAir API key is missing. Set the PURPLEAIR_API_KEY environment variable.")
 
-    # define a search radius of 0.05 degrees (~5.5 km) around the user's location to find nearby PurpleAir sensors
     delta = 0.05
     params = {
         "fields": "name,latitude,longitude,pm2.5_cf_1,pm2.5_10minute,humidity,last_seen,location_type",
@@ -268,33 +271,26 @@ def fetch_purpleair_aqi(lat: float, lon: float) -> tuple[float, str, str, float,
     url = f"https://api.purpleair.com/v1/sensors?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, headers={"X-API-Key": PURPLEAIR_API_READ_KEY})
 
-    # url request to PurpleAir API to fetch sensor data within the defined bounding box
     with urllib.request.urlopen(req, timeout=10) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
 
-    # get the list of fields and data rows from the API response
     fields = payload.get("fields", [])
     data_rows = payload.get("data", [])
     if not data_rows:
         raise RuntimeError("No working neighborhood air sensors found close to this spot.")
 
-    # create a mapping of field names to their indices for easier access to sensor data
     idx = {f: i for i, f in enumerate(fields)}
     closest_row = None
     min_dist = float("inf")
     now = time.time()
 
-    # latitude and longitude of the user's location are compared to each sensor's coordinates to find the closest sensor
     for row in data_rows:
-        # skip sensors with no PM2.5 reading or no recent update, so missing data is never treated as clean air (0.0)
         if row[idx["pm2.5_10minute"]] is None or row[idx["last_seen"]] is None:
-
             continue
         if now - row[idx["last_seen"]] > MAX_SENSOR_AGE_SECONDS:
             continue
         s_lat = row[idx["latitude"]]
         s_lon = row[idx["longitude"]]
-        # shrink the longitude difference by cos(latitude) so degrees of lat/lon are comparable
         dist = math.hypot(s_lat - lat, (s_lon - lon) * math.cos(math.radians(lat)))
         if dist < min_dist:
             min_dist = dist
@@ -303,24 +299,22 @@ def fetch_purpleair_aqi(lat: float, lon: float) -> tuple[float, str, str, float,
     if closest_row is None:
         raise RuntimeError("No neighborhood air sensors with a recent reading were found close to this spot.")
 
-    # get raw values
     sensor_name = closest_row[idx["name"]]
     raw_pm25 = float(closest_row[idx["pm2.5_10minute"]])
     humidity = float(closest_row[idx["humidity"]] or 50.0)
+    seconds_ago = int(now - closest_row[idx["last_seen"]])
 
-    # EPA calibration formula for PM2.5 based on PurpleAir's raw readings and humidity, which adjusts the raw PM2.5 value to better match EPA's reference monitors
     epa_pm25 = max(0.5, 0.524 * raw_pm25 - 0.0862 * humidity + 5.75)
     aqi = pm25_to_aqi(epa_pm25)
     pollutant_detail = f"{epa_pm25:.1f} µg/m³"
 
-    return aqi, sensor_name, pollutant_detail, epa_pm25, humidity
+    return aqi, sensor_name, pollutant_detail, epa_pm25, humidity, seconds_ago
 
-# get the nearest OpenWeatherMap sensor's pollutant data (PM2.5, O3, NO2, PM10, SO2, CO) and AQI index based on the user's coordinates
+
 def fetch_openweather_pollutants(lat: float, lon: float) -> dict:
     if not OPENWEATHER_API_KEY:
         raise ValueError("OpenWeatherMap API key is missing. Set the OPENWEATHER_API_KEY environment variable.")
 
-    # construct the API request URL with the user's coordinates and the OpenWeatherMap API key to fetch air pollution data
     params = {"lat": lat, "lon": lon, "appid": OPENWEATHER_API_KEY}
     url = f"https://api.openweathermap.org/data/2.5/air_pollution?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url)
@@ -329,10 +323,8 @@ def fetch_openweather_pollutants(lat: float, lon: float) -> dict:
         payload = json.loads(resp.read().decode("utf-8"))
 
     if not payload.get("list"):
-        # No usable data; return all fields as None so ozone and NO2 show as N/A on the page.
         return {"pm2_5": None, "o3": None, "no2": None, "pm10": None, "so2": None, "co": None, "owm_aqi_index": None}
 
-    # extract the pollutant components and AQI index from the API response, which includes concentrations of various pollutants and an overall AQI index based on the US EPA scale
     components = payload["list"][0]["components"]
     return {
         "pm2_5": components.get("pm2_5"),
@@ -348,28 +340,23 @@ def fetch_openweather_pollutants(lat: float, lon: float) -> dict:
 # ------------------------------------------------------------------------------
 # 3. INTERACTIVE LOGISTIC REGRESSION SCORING (Calculates with AQI only)
 # ------------------------------------------------------------------------------
-# compute the detailed stroke risk score based on user inputs and local air quality data using the logistic regression model coefficients
 def compute_detailed_risk(
     age: int, hypertension: bool, heart: bool, smoke_status: str, fam_smoke: bool, fam_stroke: bool,
     aqi: float, pm25: float | None = None
 ) -> tuple[float, int, str, str, str, str, int, float]:
-    # returns: probability, final level, color, label, headline, advisory, the model's own level (before guardrails), meter probability
     age_over_40 = max(0.0, (age - 40) / 10.0)
     if pm25 is None:
-        pm25 = aqi_to_pm25(aqi)  # the air term is based on PM2.5 in ug/m3, not on the AQI number
+        pm25 = aqi_to_pm25(aqi)
     h_val = 1.0 if heart else 0.0
     ht_val = 1.0 if hypertension else 0.0
     f_stroke_val = 1.0 if fam_stroke else 0.0
     f_smoke_val = 1.0 if fam_smoke else 0.0
-    # Pick the smoking coefficient for this person's status ("never"/"former"/"current").
-    # Anything unrecognised (including None or missing) is treated as "never" (no contribution).
     if smoke_status == "current":
         smoke_coef = COEFS["smoke_current"]
     elif smoke_status == "former":
         smoke_coef = COEFS["smoke_former"]
     else:
         smoke_coef = 0.0
-    # convert user inputs into numerical values for the logistic regression calculation, where binary features are represented as 1.0 (true) or 0.0 (false), and age is scaled in decades over 40
 
     logit = (
         INTERCEPT
@@ -381,704 +368,376 @@ def compute_detailed_risk(
         + COEFS["fam_smoke"] * f_smoke_val
         + AIR["pm25_log_rr_per_10ug"] * max(0.0, pm25 - AIR["reference_pm25"]) / 10.0
     )
-    # logit = linear combination of features and their weights (from trained_model.json, or the built-in defaults),
-    # plus the literature air term: ln(RR) per 10 ug/m3 of PM2.5 above the reference level (zero at or below it)
-
     prob = 1.0 / (1.0 + math.exp(-logit))
-    # convert the logit to a probability using the logistic function, which maps any real-valued number into the (0, 1) interval
-
-    # find the model's own level from the predicted probability using the thresholds
     model_level = next(level for threshold, level, *_ in LEVEL_THRESHOLDS if prob >= threshold)
-
-    # then keep that level inside the range allowed for today's AQI band (sensitive groups get one extra step at AQI 101+)
     level = apply_aqi_guardrails(model_level, aqi, is_sensitive_group(age, heart))
     _, color, label, headline, advisory = LEVEL_INFO[level]
 
     return prob, level, color, label, headline, advisory, model_level, meter_probability(prob, level)
 
 
+def format_seconds_ago(seconds: int | None) -> str:
+    if seconds is None:
+        return ""
+    if seconds < 60:
+        return f"updated {seconds}s ago"
+    mins = seconds // 60
+    if mins < 60:
+        return f"updated {mins} min ago"
+    hrs = mins // 60
+    return f"updated {hrs}h ago"
+
+
 # ------------------------------------------------------------------------------
-# 4. DASHBOARD FRONTEND TEMPLATE
+# 4. V2 FRONTEND TEMPLATE (Figma-matched redesign)
 # ------------------------------------------------------------------------------
 HTML_PAGE = """<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="PionAir">
+  <meta name="theme-color" content="#ffffff">
   <title>Pionair - Health & Air Checker</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
   <style>
     :root {
-      --bg: #f8fafc;
-      --card-bg: #ffffff;
-      --text: #0f172a;
-      --muted: #475569;
-      --brand: #6366f1;
-      --brand-hover: #4f46e5;
-      --border: #e2e8f0;
-      --shadow: 0 12px 30px -4px rgba(99, 102, 241, 0.08), 0 4px 16px -2px rgba(15, 23, 42, 0.04);
+      --bg: #ffffff;
+      --surface: #f6f6f4;
+      --ink: #0f0f10;
+      --ink-soft: #6b6b70;
+      --border: #e8e6e0;
+      --pill-good: #e8f5ea;        --pill-good-dot: #2fae58;
+      --pill-moderate: #fff1d6;    --pill-moderate-dot: #e8a500;
+      --pill-sensitive: #ffe6d4;   --pill-sensitive-dot: #e07a25;
+      --pill-rough: #ffdcd4;       --pill-rough-dot: #d9382a;
+      --radius: 18px;
+      --radius-lg: 26px;
     }
-    * { box-sizing: border-box; }
-    body {
-      font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
-      max-width: 660px;
-      margin: 32px auto;
-      padding: 0 16px 40px;
-      color: var(--text);
-      background: linear-gradient(180deg, #f1f5f9 0%, #e2e8f0 100%);
-      line-height: 1.6;
+    * { box-sizing: border-box; -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; background: var(--bg);
+      font-family: 'Figtree', -apple-system, system-ui, 'Segoe UI', sans-serif;
+      color: var(--ink);
+      min-height: 100vh;
     }
-    .card {
-      background: var(--card-bg);
-      padding: 34px 28px;
-      border-radius: 28px;
-      box-shadow: var(--shadow);
-      border: 2px solid rgba(255, 255, 255, 0.8);
-    }
-    .header-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 14px;
-      background: #e0e7ff;
-      color: #4338ca;
-      font-size: 13px;
-      font-weight: 800;
-      border-radius: 999px;
-      margin-bottom: 12px;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-    }
-    h1 {
-      margin: 0 0 6px 0;
-      font-size: 28px;
-      font-weight: 800;
-      letter-spacing: -0.03em;
-    }
-    .subtitle {
-      font-size: 16px;
-      color: var(--muted);
-      margin-bottom: 26px;
-    }
+    .wrap { max-width: 460px; margin: 0 auto; padding: 18px 0 32px; }
 
-    .form-group { margin-bottom: 20px; }
-    label.field-label {
-      display: block;
-      font-weight: 700;
-      margin-bottom: 8px;
-      font-size: 15px;
+    /* ---------- intake ---------- */
+    .intake-pad { padding: 20px 22px 28px; }
+    .intake-title { font-size: 26px; font-weight: 800; letter-spacing: -0.01em; margin: 10px 0 6px; line-height: 1.2; }
+    .intake-sub { font-size: 13px; color: var(--ink-soft); margin-bottom: 22px; line-height: 1.45; }
+    .q { font-size: 14px; font-weight: 700; margin: 22px 0 10px; }
+    .input {
+      width: 100%; border: 1px solid var(--border); background: #fff;
+      border-radius: 14px; padding: 14px 16px; font-size: 15px;
+      font-family: inherit; color: var(--ink);
     }
-    input[type="number"], input[type="text"] {
-      width: 100%;
-      padding: 15px 18px;
-      border: 2px solid var(--border);
-      border-radius: 16px;
-      font-size: 16px;
-      font-family: inherit;
-      color: var(--text);
-      background: #ffffff;
-      outline: none;
-      transition: border-color 0.2s, box-shadow 0.2s;
-    }
-    input[type="number"]:focus, input[type="text"]:focus {
-      border-color: var(--brand);
-      box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.15);
-    }
-
-    .checkbox-group {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      margin-bottom: 22px;
-    }
-    .check-button {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      padding: 15px 18px;
-      border: 2px solid var(--border);
-      border-radius: 16px;
-      font-size: 15px;
-      font-weight: 700;
-      cursor: pointer;
-      background: #f8fafc;
-      transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-    .check-button:hover {
-      background: #ffffff;
-      border-color: #cbd5e1;
-      transform: translateY(-1px);
-    }
-    .check-button input {
-      width: 22px;
-      height: 22px;
-      cursor: pointer;
-      accent-color: var(--brand);
-    }
-
-    .toggle-row {
-      display: flex;
-      gap: 16px;
-      margin-bottom: 12px;
-      font-size: 14px;
-      font-weight: 700;
-      flex-wrap: wrap;
-    }
-    .toggle-row label {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      cursor: pointer;
-    }
-    .toggle-row input {
-      width: 18px;
-      height: 18px;
-      accent-color: var(--brand);
-    }
-
-    .ac-choice-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 12px;
-    }
-    .ac-choice-card {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      padding: 14px 18px;
-      border: 2px solid var(--border);
-      border-radius: 16px;
-      font-size: 15px;
-      font-weight: 700;
-      cursor: pointer;
-      background: #f8fafc;
-      transition: all 0.2s ease;
-    }
-    .ac-choice-card:hover {
-      background: #ffffff;
-      border-color: #cbd5e1;
-    }
-    .ac-choice-card input {
-      width: 20px;
-      height: 20px;
-      accent-color: var(--brand);
-      cursor: pointer;
-    }
-
-    .btn-submit {
-      width: 100%;
-      padding: 18px;
-      background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
-      color: #ffffff;
-      border: none;
-      border-radius: 18px;
-      font-weight: 800;
-      font-size: 18px;
-      font-family: inherit;
-      cursor: pointer;
-      box-shadow: 0 8px 20px -4px rgba(99, 102, 241, 0.4);
-      transition: transform 0.15s, box-shadow 0.15s;
-    }
-    .btn-submit:hover {
-      transform: translateY(-2px);
-      box-shadow: 0 12px 24px -4px rgba(99, 102, 241, 0.5);
-    }
-    .btn-submit:disabled {
-      background: #94a3b8;
-      box-shadow: none;
-      transform: none;
-      cursor: not-allowed;
-    }
-
-    #status {
-      margin-top: 14px;
-      font-size: 14.5px;
-      font-weight: 700;
-      color: var(--muted);
-      text-align: center;
-    }
-
-    /* Result Dashboard */
-    #result {
-      margin-top: 32px;
-      display: none;
-      animation: bounceIn 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
-    }
-    @keyframes bounceIn {
-      from { opacity: 0; transform: scale(0.96); }
-      to { opacity: 1; transform: scale(1); }
-    }
-
-    .monitor-tag {
-      background: #f1f5f9;
-      border-radius: 14px;
-      padding: 10px 16px;
-      font-size: 13px;
-      color: var(--muted);
-      display: flex;
-      justify-content: space-between;
-      margin-bottom: 20px;
-    }
-    .monitor-tag strong { color: var(--text); }
-
-    .hero-stat-card {
-      padding: 26px;
-      border-radius: 22px;
-      border: 3px solid;
-      text-align: center;
-      margin-bottom: 20px;
+    .input:focus { outline: none; border-color: var(--ink); }
+    .choice-label {
+      display: flex; align-items: center; gap: 12px;
+      margin-bottom: 10px; cursor: pointer; font-weight: 500;
+      border: 1px solid var(--border); background: #fff;
+      border-radius: 14px; padding: 14px 16px; font-size: 15px;
+      transition: border-color 0.15s, background 0.15s;
       position: relative;
-      overflow: hidden;
     }
-    .hero-stat-title {
-      font-size: 13px;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      margin-bottom: 6px;
-      opacity: 0.85;
+    .choice-label input {
+      position: absolute; opacity: 0; pointer-events: none;
     }
-    .hero-stat-main {
-      font-size: 34px;
-      font-weight: 900;
-      letter-spacing: -0.02em;
-      line-height: 1.15;
-      margin-bottom: 8px;
+    .box {
+      width: 18px; height: 18px; border: 1.5px solid #c7c5bf; border-radius: 5px;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: #fff; flex-shrink: 0;
     }
-    .hero-stat-sub {
-      font-size: 16px;
-      font-weight: 700;
+    .box.radio { border-radius: 50%; }
+    .choice-label input:checked ~ .box { background: var(--ink); border-color: var(--ink); color: #fff; }
+    .choice-label input:checked ~ .box::after { content: '✓'; font-size: 12px; line-height: 1; color: #fff; }
+    .choice-label input:checked ~ .box.radio::after { content: ''; width: 8px; height: 8px; background: #fff; border-radius: 50%; }
+    .choice-label:has(input:checked) { border-color: var(--ink); }
+    .row-two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .row-three { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+    .row-three .choice-label { font-size: 13px; padding: 12px 10px; justify-content: center; }
+    .cta {
+      width: 100%; margin-top: 26px; background: var(--ink); color: #fff;
+      border: none; border-radius: 999px; padding: 16px; font-size: 16px;
+      font-weight: 700; font-family: inherit; cursor: pointer;
     }
-
-    .pair-grid {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 12px;
-      margin-bottom: 20px;
-    }
-    @media (max-width: 560px) { .pair-grid { grid-template-columns: repeat(2, 1fr); } }
-    .mini-card {
-      background: #ffffff;
-      border: 2px solid var(--border);
-      border-radius: 18px;
-      padding: 14px 10px;
-      text-align: center;
-    }
-    .mini-card-label {
-      font-size: 10.5px;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.02em;
-      color: var(--muted);
-      margin-bottom: 4px;
-    }
-    .mini-card-num {
-      font-size: 24px;
-      font-weight: 900;
-      line-height: 1.1;
-    }
-    .mini-card-unit {
-      font-size: 11px;
-      font-weight: 700;
-      color: var(--muted);
-      margin-top: 1px;
-    }
-    .mini-card-desc {
-      font-size: 12px;
-      font-weight: 700;
-      margin-top: 4px;
-    }
-    /* Disclaimers and source notes: neutral slate with a darker left bar so they stand out without looking like an alert */
-    .estimated-note, .disclaimer {
-      font-size: 13px;
-      font-weight: 600;
-      line-height: 1.45;
-      color: #1e293b;
-      background: #e2e8f0;
-      border: 1px solid #cbd5e1;
-      border-left: 5px solid #64748b;
-      border-radius: 10px;
-      padding: 10px 14px;
-      margin-bottom: 16px;
-    }
-    .estimated-note { display: none; }
-    /* Friendly "PionAir is not working right now" box, shown only when no live air data is available */
+    .cta:disabled { background: #94a3b8; cursor: not-allowed; }
+    #status { margin-top: 14px; font-size: 14px; font-weight: 600; color: var(--ink-soft); text-align: center; }
     .unavailable-box {
-      text-align: left;
-      background: #ffffff;
-      border: 1.5px solid #cbd5e1;
-      border-radius: 16px;
-      padding: 16px 18px;
-      margin: 12px 0;
-      color: #1e293b;
-      font-size: 14px;
-      line-height: 1.5;
+      text-align: left; background: #fff; border: 1.5px solid var(--border);
+      border-radius: 16px; padding: 16px 18px; margin: 12px 0;
+      color: var(--ink); font-size: 14px; line-height: 1.5;
     }
-    .unavailable-title { font-size: 17px; font-weight: 800; margin-bottom: 6px; }
-    .unavailable-box p { margin: 0; }
+    .unavailable-title { font-size: 16px; font-weight: 800; margin-bottom: 6px; }
 
-    /* Pure Green -> Lime -> Yellow -> Orange -> Red Gradient Track */
-    .meter-box {
-      background: #ffffff;
-      border: 2px solid var(--border);
-      border-radius: 20px;
-      padding: 20px;
-      margin-bottom: 20px;
+    /* ---------- results ---------- */
+    #result { display: none; }
+    .top-header { padding: 8px 20px 0; display: flex; justify-content: space-between; align-items: flex-start; }
+    .loc { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+    .loc-time { font-size: 12px; color: var(--ink-soft); margin-top: 2px; }
+    .menu-btn {
+      background: none; border: none; cursor: pointer;
+      width: 32px; height: 32px; display: flex; align-items: center; justify-content: center;
+      padding: 0;
     }
-    .meter-label-row {
-      display: flex;
-      justify-content: space-between;
-      font-weight: 800;
-      font-size: 14px;
-      margin-bottom: 12px;
+    .menu-btn span { display: block; width: 22px; height: 2px; background: var(--ink); position: relative; }
+    .menu-btn span::before, .menu-btn span::after {
+      content: ''; position: absolute; left: 0; width: 22px; height: 2px; background: var(--ink);
     }
-    .meter-track {
-      height: 20px;
-      border-radius: 10px;
-      background: linear-gradient(to right, #10b981 0%, #84cc16 25%, #eab308 50%, #f97316 75%, #ef4444 100%);
-      position: relative;
+    .menu-btn span::before { top: -7px; } .menu-btn span::after { top: 7px; }
+    .headline {
+      padding: 18px 28px 0; font-size: 23px; font-weight: 800;
+      line-height: 1.25; letter-spacing: -0.01em; text-align: center;
     }
-    .meter-pin {
-      position: absolute;
-      top: -6px;
-      width: 32px;
-      height: 32px;
-      background: #ffffff;
-      border: 4px solid var(--text);
-      border-radius: 50%;
-      transform: translateX(-50%);
-      box-shadow: 0 4px 10px rgba(0,0,0,0.15);
-      transition: left 0.4s ease;
+    .mascot-wrap {
+      display: flex; justify-content: center; align-items: center;
+      margin: 28px 0 10px; padding: 0 28px;
     }
-    .meter-steps {
-      display: flex;
-      justify-content: space-between;
-      font-size: 12px;
-      font-weight: 800;
-      color: var(--muted);
-      margin-top: 10px;
+    .mascot-wrap img { width: 78%; max-width: 290px; display: block; border-radius: 12px; }
+
+    .pollutants { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 8px 20px 0; text-align: center; }
+    .pol-label { font-size: 13px; font-weight: 600; color: var(--ink-soft); display: inline-flex; align-items: center; gap: 4px; }
+    .info-dot {
+      display: inline-flex; width: 14px; height: 14px; border-radius: 50%;
+      background: #e3e3e3; color: #777; font-size: 10px; align-items: center;
+      justify-content: center; font-weight: 700;
+    }
+    .pol-value { font-size: 28px; font-weight: 800; margin-top: 4px; letter-spacing: -0.02em; line-height: 1.1; }
+    .pol-unit { font-size: 11px; color: var(--ink-soft); margin-top: 2px; }
+    .chip {
+      display: inline-flex; align-items: center; gap: 6px; background: var(--pill-good);
+      padding: 5px 11px; border-radius: 999px; font-size: 11px; font-weight: 600; margin-top: 8px;
+    }
+    .chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--pill-good-dot); }
+    .chip.moderate { background: var(--pill-moderate); } .chip.moderate .dot { background: var(--pill-moderate-dot); }
+    .chip.sensitive { background: var(--pill-sensitive); } .chip.sensitive .dot { background: var(--pill-sensitive-dot); }
+    .chip.rough { background: var(--pill-rough); } .chip.rough .dot { background: var(--pill-rough-dot); }
+    .chip.muted { background: #ededed; } .chip.muted .dot { background: #999; }
+
+    .card {
+      margin: 22px 20px 0; background: #fff; border: 1px solid var(--border);
+      border-radius: var(--radius-lg); padding: 22px 20px;
+    }
+    .card-title { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+    .scale-row { position: relative; margin: 30px 0 6px; }
+    .markers {
+      position: absolute; left: 0; right: 0; top: -26px; height: 22px;
+      font-size: 11px; font-weight: 700; color: var(--ink);
+    }
+    .markers span {
+      position: absolute; transform: translateX(-50%); text-align: center;
+      white-space: nowrap; transition: left 0.4s ease;
+    }
+    .markers span::after { content: '•'; display: block; font-size: 14px; line-height: 10px; margin-top: 2px; }
+    .scale {
+      display: grid; grid-template-columns: repeat(8, 1fr); height: 28px;
+      border-radius: 8px; overflow: hidden; gap: 2px;
+    }
+    .scale div { display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: #1a1a1a; }
+    .s1 { background: #1f9e4e; } .s2 { background: #7ec93b; } .s3 { background: #c7e237; }
+    .s4 { background: #ffe44a; } .s5 { background: #ffb13a; } .s6 { background: #ff7a2a; }
+    .s7 { background: #e34522; color: #fff; } .s8 { background: #a01c0f; color: #fff; }
+    .scale-ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-soft); margin-top: 6px; font-weight: 500; }
+    .scale-help { font-size: 13px; margin-top: 18px; line-height: 1.55; color: #333; }
+    .scale-help b { display: block; margin-bottom: 6px; font-size: 14px; }
+
+    .nyc-card { margin: 18px 20px 0; background: var(--surface); border-radius: var(--radius-lg); padding: 18px; }
+    .nyc-card h4 { margin: 0 0 10px; font-size: 14px; font-weight: 800; display: flex; align-items: center; gap: 6px; }
+    .nyc-card p { margin: 0 0 10px; font-size: 13px; color: #333; line-height: 1.5; }
+    .nyc-card p:last-of-type { margin-bottom: 0; }
+    .nyc-card .caveat {
+      font-size: 11px; color: var(--ink-soft); margin-top: 12px;
+      padding: 10px 12px; background: #fff; border-radius: 12px; line-height: 1.5;
     }
 
-    .advisory-bubble {
-      border-radius: 20px;
-      padding: 20px 22px;
-      border: 2px solid;
-      margin-bottom: 24px;
-    }
-    .advisory-headline {
-      font-size: 18px;
-      font-weight: 800;
-      margin-bottom: 6px;
-    }
-    .advisory-body {
-      font-size: 15px;
-      font-weight: 600;
-      line-height: 1.55;
+    .inline-note {
+      font-size: 12px; color: var(--ink-soft); background: #f2f2f0;
+      border-radius: 12px; padding: 10px 14px; margin: 14px 20px 0; line-height: 1.5;
     }
 
-    .explainer-card {
-      background: #f8fafc;
-      border: 2px dashed #cbd5e1;
-      border-radius: 20px;
-      padding: 22px;
+    .circle-row {
+      margin: 20px 20px 0; padding: 18px 4px 4px; display: flex;
+      justify-content: space-between; align-items: center; border-top: 1px solid var(--border);
     }
-    .explainer-title {
-      font-size: 16px;
-      font-weight: 800;
-      margin-bottom: 8px;
-      display: flex;
-      align-items: center;
-      gap: 6px;
+    .circle-label b { display: block; font-size: 15px; font-weight: 700; margin-bottom: 3px; }
+    .circle-label span { font-size: 13px; color: var(--ink-soft); }
+    .invite-btn {
+      background: #fff; border: 1px solid var(--border); border-radius: 999px;
+      padding: 10px 16px; font-size: 13px; font-weight: 600; display: inline-flex;
+      align-items: center; gap: 6px; cursor: pointer; font-family: inherit;
     }
-    .explainer-p {
-      font-size: 14px;
-      color: var(--muted);
-      margin: 0 0 12px 0;
-      line-height: 1.5;
-    }
-    .explainer-p:last-child { margin-bottom: 0; }
 
-    /* Friendly, Calming Modal (Strictly No Red) */
+    .sources {
+      margin: 16px 20px 24px; font-size: 11px; color: var(--ink-soft);
+      line-height: 1.55; padding: 12px 14px; background: #f2f2f0; border-radius: 12px;
+    }
+
+    /* ---------- care-circle modal ---------- */
     .modal-overlay {
-      position: fixed;
-      top: 0;
-      left: 0;
-      width: 100%;
-      height: 100%;
-      background: rgba(15, 23, 42, 0.45);
-      backdrop-filter: blur(5px);
-      display: none;
-      justify-content: center;
-      align-items: center;
-      z-index: 9999;
-      animation: fadeIn 0.25s ease-out;
+      position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45);
+      backdrop-filter: blur(5px); display: none; justify-content: center;
+      align-items: center; z-index: 9999; animation: fadeIn 0.25s ease-out;
     }
     .modal-dialog {
-      background: #ffffff;
-      padding: 32px 28px;
-      border-radius: 26px;
-      max-width: 460px;
-      width: 90%;
-      text-align: center;
-      box-shadow: 0 20px 45px -10px rgba(99, 102, 241, 0.2);
-      border: 2px solid #e0e7ff;
+      background: #fff; padding: 30px 26px; border-radius: 26px; max-width: 420px;
+      width: 90%; text-align: center; box-shadow: 0 20px 45px -10px rgba(0,0,0,0.25);
       animation: popUp 0.28s cubic-bezier(0.175, 0.885, 0.32, 1.275);
     }
-    .modal-icon {
-      font-size: 46px;
-      margin-bottom: 12px;
-      line-height: 1;
-    }
-    .modal-title {
-      font-size: 21px;
-      font-weight: 800;
-      color: #0f172a;
-      margin-bottom: 8px;
-    }
-    .modal-body {
-      font-size: 15.5px;
-      font-weight: 600;
-      color: #475569;
-      line-height: 1.55;
-      margin-bottom: 22px;
-    }
-    .duration-options {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 10px;
-      margin-bottom: 14px;
-    }
+    .modal-icon { font-size: 42px; margin-bottom: 10px; line-height: 1; }
+    .modal-title { font-size: 20px; font-weight: 800; color: var(--ink); margin-bottom: 8px; }
+    .modal-body { font-size: 15px; font-weight: 500; color: #475569; line-height: 1.55; margin-bottom: 20px; }
+    .duration-options { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
     .duration-btn {
-      padding: 13px 10px;
-      background: #f8fafc;
-      border: 2px solid #e2e8f0;
-      border-radius: 14px;
-      font-size: 14px;
-      font-weight: 700;
-      color: #1e293b;
-      cursor: pointer;
-      transition: all 0.15s ease;
+      padding: 13px 10px; background: #f8fafc; border: 1px solid var(--border);
+      border-radius: 14px; font-size: 14px; font-weight: 600; color: var(--ink);
+      cursor: pointer; font-family: inherit;
     }
-    .duration-btn:hover {
-      background: #eef2ff;
-      border-color: #6366f1;
-      color: #4338ca;
-    }
+    .duration-btn:hover { background: #eef2ff; border-color: var(--ink); }
     .modal-primary-btn {
-      width: 100%;
-      padding: 15px;
-      background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
-      color: #ffffff;
-      border: none;
-      border-radius: 16px;
-      font-weight: 800;
-      font-size: 16px;
-      cursor: pointer;
-      box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35);
-      transition: transform 0.15s;
+      width: 100%; padding: 14px; background: var(--ink); color: #fff; border: none;
+      border-radius: 999px; font-weight: 700; font-size: 15px; cursor: pointer; font-family: inherit;
     }
-    .modal-primary-btn:hover {
-      transform: translateY(-1px);
-    }
-    @keyframes fadeIn {
-      from { opacity: 0; }
-      to { opacity: 1; }
-    }
-    @keyframes popUp {
-      from { opacity: 0; transform: scale(0.94); }
-      to { opacity: 1; transform: scale(1); }
-    }
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes popUp { from { opacity: 0; transform: scale(0.94); } to { opacity: 1; transform: scale(1); } }
+
+    @media (max-width: 460px) { .wrap { padding: 8px 0 24px; } }
   </style>
 </head>
 <body>
-<div class="card">
-  <div class="header-pill">🌤️ Local Air + Body Shield</div>
-  <h1>Pionair Health Checker</h1>
-  <div class="subtitle">See how clean your neighborhood air is and get simple tips tailored to you.</div>
+<div class="wrap">
 
-  <div class="form-group">
-    <label class="field-label" for="age">1. What is your age?</label>
-    <input type="number" id="age" value="50" min="18" max="120">
-  </div>
+  <!-- INTAKE VIEW -->
+  <div id="intake">
+    <div class="intake-pad">
+      <div class="intake-title">PionAir Health Checker</div>
+      <div class="intake-sub">See how clean your neighborhood air is and get simple tips tailored to you.</div>
 
-  <div class="form-group">
-    <label class="field-label">2. Tap any health conditions you have:</label>
-    <div class="checkbox-group">
-      <label class="check-button">
-        <input type="checkbox" id="hypertension">
-        <span>🩺 High Blood Pressure</span>
-      </label>
-      <label class="check-button">
-        <input type="checkbox" id="heart">
-        <span>❤️ Heart Conditions (chest pain or prior heart issues)</span>
-      </label>
-      <label class="check-button">
-        <input type="checkbox" id="fam_stroke">
-        <span>🧬 Family History of Stroke</span>
-      </label>
-      <label class="check-button">
-        <input type="checkbox" id="fam_smoke">
-        <span>💨 Secondhand Smoke (Someone smokes at home)</span>
-      </label>
+      <div class="q">1. What is your age?</div>
+      <input class="input" type="number" id="age" value="50" min="18" max="120">
+
+      <div class="q">2. Tap any health conditions you have:</div>
+      <label class="choice-label"><input type="checkbox" id="hypertension"><span class="box"></span> High Blood Pressure</label>
+      <label class="choice-label"><input type="checkbox" id="heart"><span class="box"></span> Heart Conditions (chest pain or prior heart issues)</label>
+      <label class="choice-label"><input type="checkbox" id="fam_stroke"><span class="box"></span> Family History of Stroke</label>
+      <label class="choice-label"><input type="checkbox" id="fam_smoke"><span class="box"></span> Secondhand Smoke (someone smokes at home)</label>
+
+      <div class="q">3. What is your smoking status?</div>
+      <label class="choice-label"><input type="radio" name="smoke_status" value="never" checked><span class="box radio"></span> Never smoked tobacco</label>
+      <label class="choice-label"><input type="radio" name="smoke_status" value="former"><span class="box radio"></span> Used to smoke (quit 5+ years ago)</label>
+      <label class="choice-label"><input type="radio" name="smoke_status" value="current"><span class="box radio"></span> I currently smoke tobacco</label>
+
+      <div class="q">4. Do you have air conditioning indoors?</div>
+      <div class="row-two">
+        <label class="choice-label"><input type="radio" name="has_ac" value="yes" checked><span class="box radio"></span> Yes, I have A/C</label>
+        <label class="choice-label"><input type="radio" name="has_ac" value="no"><span class="box radio"></span> No A/C</label>
+      </div>
+
+      <div class="q">5. Where are you?</div>
+      <div class="row-three">
+        <label class="choice-label"><input type="radio" name="loc_mode" value="address" checked onchange="toggleMode()"><span class="box radio"></span> ZIP/City</label>
+        <label class="choice-label"><input type="radio" name="loc_mode" value="device" onchange="toggleMode()"><span class="box radio"></span> Phone GPS</label>
+        <label class="choice-label"><input type="radio" name="loc_mode" value="manual" onchange="toggleMode()"><span class="box radio"></span> Manual AQI</label>
+      </div>
+      <div id="address-box" style="margin-top: 10px;">
+        <input class="input" type="text" id="address_input" placeholder="e.g. 10044 or Roosevelt Island, NY" value="10044">
+      </div>
+      <div id="manual-aqi-box" style="margin-top: 10px; display: none;">
+        <input class="input" type="number" id="manual_aqi_input" placeholder="Type AQI (0-500)" value="200" min="0" max="500">
+      </div>
+
+      <button class="cta" id="submit-btn" onclick="evaluateRisk()">Check My Air Safety Score</button>
+      <div id="status"></div>
     </div>
   </div>
 
-  <div class="form-group">
-    <label class="field-label">3. What is your smoking status?</label>
-    <div class="checkbox-group">
-      <label class="check-button">
-        <input type="radio" name="smoke_status" value="never" checked>
-        <span>🚭 Never smoked tobacco</span>
-      </label>
-      <label class="check-button">
-        <input type="radio" name="smoke_status" value="former">
-        <span>🍃 Used to smoke (quit 5+ years ago)</span>
-      </label>
-      <label class="check-button">
-        <input type="radio" name="smoke_status" value="current">
-        <span>🚬 I currently smoke tobacco</span>
-      </label>
-    </div>
-  </div>
-
-  <div class="form-group">
-    <label class="field-label">4. Do you have air conditioning indoors?</label>
-    <div class="ac-choice-grid">
-      <label class="ac-choice-card">
-        <input type="radio" name="has_ac" value="yes" checked>
-        <span>❄️ Yes, I have A/C</span>
-      </label>
-      <label class="ac-choice-card">
-        <input type="radio" name="has_ac" value="no">
-        <span>🪟 No A/C</span>
-      </label>
-    </div>
-  </div>
-
-  <div class="form-group">
-    <label class="field-label">5. Where are you?</label>
-    <div class="toggle-row">
-      <label><input type="radio" name="loc_mode" value="address" checked onclick="toggleMode()"> Enter City or Zip</label>
-      <label><input type="radio" name="loc_mode" value="device" onclick="toggleMode()"> Phone GPS</label>
-      <label><input type="radio" name="loc_mode" value="manual" onclick="toggleMode()"> Manual AQI (Testing)</label>
-    </div>
-    <div id="address-box">
-      <input type="text" id="address_input" placeholder="e.g. 10044 or Roosevelt Island, NY" value="10044">
-    </div>
-    <div id="manual-aqi-box" style="display: none;">
-      <input type="number" id="manual_aqi_input" placeholder="Type AQI value (e.g. 200, 300)" value="200" min="0" max="500">
-    </div>
-  </div>
-
-  <button class="btn-submit" id="submit-btn" onclick="evaluateRisk()">Check My Air Safety Score</button>
-  <div id="status"></div>
-
-  <!-- Results View -->
+  <!-- RESULTS VIEW -->
   <div id="result">
-    <div class="monitor-tag">
-      <span>📍 <strong>Location:</strong> <span id="res-location"></span></span>
-      <span>📡 <strong>Sensor:</strong> <span id="res-station"></span></span>
+    <div class="top-header">
+      <div>
+        <div class="loc"><span id="res-location">--</span> <span style="font-size:14px;">⟳</span></div>
+        <div class="loc-time"><span id="res-updated">--</span><span id="res-station-wrap"> · <span id="res-station">--</span></span></div>
+      </div>
+      <button class="menu-btn" onclick="goBack()" title="Back to intake"><span></span></button>
     </div>
 
-    <!-- Main Hero Stat -->
-    <div class="hero-stat-card" id="hero-card">
-      <div class="hero-stat-title">Today's Safety Verdict</div>
-      <div class="hero-stat-main" id="hero-label">--</div>
+    <div class="headline" id="res-headline">--</div>
+
+    <div class="mascot-wrap">
+      <img id="mascot" src="/mascot_l4.png" alt="PionAir mascot">
     </div>
 
-    <!-- Details Grid: Values displayed, calculation unaffected -->
-    <div class="estimated-note" id="estimated-note">ℹ️ Ozone and NO₂ data is not available right now, so they show N/A. They never change your score.</div>
-    <div class="estimated-note" id="sensitive-note">ℹ️ You are in a group the EPA lists as sensitive to particle pollution (age 65 or older, or heart disease), so your alert level is one step higher when the AQI is 101 or above.</div>
-    <div class="estimated-note" id="aqi-estimated-note">ℹ️ No live sensor found nearby — this score uses the typical level for your neighborhood, not today's air.</div>
-    <div class="pair-grid">
-      <div class="mini-card" id="air-card">
-        <div class="mini-card-label">AQI</div>
-        <div class="mini-card-num" id="air-num">--</div>
-        <div class="mini-card-desc" id="air-desc">--</div>
+    <div class="pollutants">
+      <div>
+        <div class="pol-label">Fine dust <span class="info-dot">i</span></div>
+        <div class="pol-value" id="pm25-num">--</div>
+        <div class="pol-unit"><span id="pm25-unit">µg/m³</span></div>
+        <div id="pm25-chip" class="chip"><span class="dot"></span>Good</div>
       </div>
-      <div class="mini-card" id="pm25-card">
-        <div class="mini-card-label">PM2.5</div>
-        <div class="mini-card-num" id="pm25-num" style="color: #6366f1;">--</div>
-        <div class="mini-card-unit">µg/m³</div>
-        <div class="mini-card-desc" id="pm25-src" style="color:#64748b;"></div>
+      <div>
+        <div class="pol-label">Ozone <span class="info-dot">i</span></div>
+        <div class="pol-value" id="o3-num">--</div>
+        <div class="pol-unit">µg/m³</div>
+        <div id="o3-chip" class="chip"><span class="dot"></span>Good</div>
       </div>
-      <div class="mini-card" id="o3-card">
-        <div class="mini-card-label">Ozone (O₃)</div>
-        <div class="mini-card-num" id="o3-num" style="color: #0d9488;">--</div>
-        <div class="mini-card-unit">µg/m³</div>
-      </div>
-      <div class="mini-card" id="no2-card">
-        <div class="mini-card-label">NO₂</div>
-        <div class="mini-card-num" id="no2-num" style="color: #0ea5e9;">--</div>
-        <div class="mini-card-unit">µg/m³</div>
-      </div>
-    </div>
-    <p class="disclaimer">
-      Sources: the AQI and PM2.5 come from the nearest PurpleAir sensor and drive your score. In NYC, if no sensor is available, both use the neighborhood's yearly average instead. Ozone and NO₂ are modeled estimates from OpenWeatherMap, shown for context only, and show N/A when unavailable.
-    </p>
-
-    <!-- NYC neighborhood context (display only; not used in the score) -->
-    <div class="explainer-card" id="nyc-card" style="display:none; margin-bottom:20px;">
-      <div class="explainer-title">🏙️ Your neighborhood, long term</div>
-      <p class="explainer-p" id="nyc-pm"></p>
-      <p class="explainer-p" id="nyc-cv"></p>
-      <p class="disclaimer" style="margin-top:12px; margin-bottom:0;">Neighborhood PM2.5 is a yearly average from the NYC Health Department's air quality data (NYC Open Data, "Air Quality"), and the hospitalization figure is a modeled estimate from the same source. These are long-term background figures, not today's air, and they do not change your score.</p>
-    </div>
-
-    <!-- Restored Classic Pure Green -> Lime -> Yellow -> Orange -> Red Thermometer Meter -->
-    <div class="meter-box">
-      <div class="meter-label-row">
-        <span>Overall Safety Thermometer</span>
-        <span id="meter-text-val">Checking...</span>
-      </div>
-      <div class="meter-track">
-        <div class="meter-pin" id="meter-pin" style="left: 10%;"></div>
-      </div>
-      <div class="meter-steps">
-        <span>Low</span>
-        <span>Mild</span>
-        <span>Moderate</span>
-        <span>Elevated</span>
-        <span>High</span>
+      <div>
+        <div class="pol-label">Traffic gas <span class="info-dot">i</span></div>
+        <div class="pol-value" id="no2-num">--</div>
+        <div class="pol-unit">µg/m³</div>
+        <div id="no2-chip" class="chip"><span class="dot"></span>Good</div>
       </div>
     </div>
 
-    <!-- Advisory -->
-    <div class="advisory-bubble" id="advisory-box">
-      <div class="advisory-headline" id="advisory-title">What this means for you:</div>
-      <div class="advisory-body" id="advisory-text">--</div>
+    <div class="card">
+      <div class="card-title">Air quality index tolerance level <span class="info-dot">i</span></div>
+      <div class="scale-row">
+        <div class="markers">
+          <span id="mark-you" style="left: 43.75%;">You</span>
+        </div>
+        <div class="scale">
+          <div class="s1">1</div><div class="s2">2</div><div class="s3">3</div><div class="s4">4</div>
+          <div class="s5">5</div><div class="s6">6</div><div class="s7">7</div><div class="s8">8</div>
+        </div>
+      </div>
+      <div class="scale-ends"><span>Safe</span><span>Harmful</span></div>
+      <div class="scale-help">
+        <b>How to interpret your AQI Tolerance Level</b>
+        <span id="scale-help-text">--</span>
+      </div>
     </div>
 
-    <!-- Explainer -->
-    <div class="explainer-card">
-      <div class="explainer-title">💡 How does this work?</div>
-      <p class="explainer-p">
-        <strong>1. Real-time Air Quality:</strong> We track live ground-level AQI alongside ambient readings for fine particles (PM2.5), Ozone (O₃), and Nitrogen Dioxide (NO₂).
-      </p>
-      <p class="explainer-p">
-        <strong>2. Your Clinical Profile:</strong> Your overall caution score combines your age and health history with today's outdoor AQI. Today's air sets the overall range of caution (clean air never triggers a high alert, and unhealthy air never reads as fine), and your health history moves you within that range. People the EPA lists as sensitive to particle pollution (age 65 or older, or heart disease) get one extra step of caution when the AQI is 101 or higher.
-      </p>
-      <p class="explainer-p">
-        <strong>3. What your score means:</strong> A lower score means you can enjoy the outdoors without hesitation. A higher score is a gentle heads-up to avoid strenuous exercise until the air clears up.
-      </p>
+    <div class="inline-note" id="sensitive-note" style="display:none;">You are in a group the EPA lists as sensitive to particle pollution (age 65 or older, or heart disease), so your alert level is one step higher when the AQI is 101 or above.</div>
+    <div class="inline-note" id="aqi-estimated-note" style="display:none;">No live sensor found nearby — this score uses the typical level for your neighborhood, not today's air.</div>
+
+    <div class="nyc-card" id="nyc-card" style="display:none;">
+      <h4>🏙️ Your neighborhood, long term</h4>
+      <p id="nyc-pm">--</p>
+      <p id="nyc-cv">--</p>
+      <div class="caveat">Neighborhood PM2.5 is a yearly average from the NYC Health Department's air quality data (NYC Open Data, "Air Quality"). These long-term background figures do not change your score.</div>
+    </div>
+
+    <div class="circle-row">
+      <div class="circle-label"><b>Your circle</b><span>No one connected yet</span></div>
+      <button class="invite-btn">+ Invite</button>
+    </div>
+
+    <div class="sources">
+      Sources: AQI and PM2.5 come from the nearest PurpleAir sensor as a rolling 10-minute average and drive your score. Ozone and NO₂ are modeled estimates from OpenWeatherMap, shown for context only, and show N/A when unavailable.
     </div>
   </div>
 </div>
 
-<!-- Friendly Safety Notification Popup Modal (Gentle Violet/Blue, Strictly No Red) -->
+<!-- Care circle modal -->
 <div class="modal-overlay" id="safety-modal">
   <div class="modal-dialog">
     <div class="modal-icon" id="modal-icon">💙</div>
     <div class="modal-title" id="modal-title">Checking In On You</div>
-    <div class="modal-body" id="modal-body">
-      <!-- Injected dynamically based on AC and exposure time -->
-    </div>
-    <div id="modal-action-area">
-      <!-- Buttons injected dynamically -->
-    </div>
+    <div class="modal-body" id="modal-body"></div>
+    <div id="modal-action-area"></div>
   </div>
 </div>
 
@@ -1095,20 +754,11 @@ function closeSafetyModal() {
   document.getElementById('safety-modal').style.display = 'none';
 }
 
-/* Research-supported threshold check:
-   - AQI > 200: Healthy limit for sensitive/high-strain is <= 30 mins (0.5 hrs).
-   - AQI 151-200: Limit is <= 60 mins (1 hr).
-   - AQI <= 150: Limit is <= 120 mins (2 hrs).
-*/
 function checkTimeOutside(minutes) {
   let maxSafeMinutes = 60;
-  if (currentEvaluatedAQI > 200) {
-    maxSafeMinutes = 30;
-  } else if (currentEvaluatedAQI > 150) {
-    maxSafeMinutes = 60;
-  } else {
-    maxSafeMinutes = 120;
-  }
+  if (currentEvaluatedAQI > 200) maxSafeMinutes = 30;
+  else if (currentEvaluatedAQI > 150) maxSafeMinutes = 60;
+  else maxSafeMinutes = 120;
 
   const titleEl = document.getElementById('modal-title');
   const iconEl = document.getElementById('modal-icon');
@@ -1118,13 +768,12 @@ function checkTimeOutside(minutes) {
   if (minutes > maxSafeMinutes) {
     iconEl.textContent = '🕊️';
     titleEl.textContent = 'Care Update Sent';
-    bodyEl.textContent = "You may have been exposed to unhealthy air today - We sent a message to your loved one to check-in on you.";
+    bodyEl.textContent = "You may have been exposed to unhealthy air today — we sent a message to your loved one to check in on you.";
   } else {
     iconEl.textContent = '🏡';
     titleEl.textContent = 'Safe & Sound Inside';
     bodyEl.textContent = "The weather isn't ideal outside. We're glad you stayed inside today!";
   }
-
   actionArea.innerHTML = '<button class="modal-primary-btn" onclick="closeSafetyModal()">Got It, Thanks!</button>';
 }
 
@@ -1151,85 +800,88 @@ function handleHighRiskAlert(hasAC, aqi) {
   } else {
     iconEl.textContent = '🕊️';
     titleEl.textContent = 'Safety Check-In';
-    bodyEl.textContent = "Take it easy today, you may be at risk of exposure to unhealthy air today.";
+    bodyEl.textContent = "Take it easy today — you may be at risk of exposure to unhealthy air.";
     actionArea.innerHTML = '<button class="modal-primary-btn" onclick="closeSafetyModal()">I Understand</button>';
   }
-
   modal.style.display = 'flex';
 }
 
+function goBack() {
+  document.getElementById('result').style.display = 'none';
+  document.getElementById('intake').style.display = 'block';
+  document.getElementById('status').textContent = '';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function applyChip(el, info) {
+  el.className = 'chip ' + (info.cls || '');
+  el.innerHTML = '<span class="dot"></span>' + info.txt;
+}
+
 function displayResults(data) {
-  document.getElementById("result").style.display = "block";
-  document.getElementById("res-location").textContent = data.location_label;
-  document.getElementById("res-station").textContent = data.station;
+  // Swap views
+  document.getElementById('intake').style.display = 'none';
+  document.getElementById('result').style.display = 'block';
+  window.scrollTo({ top: 0, behavior: 'instant' });
 
-  // Hero Card
-  const heroCard = document.getElementById("hero-card");
-  heroCard.style.borderColor = data.color;
-  heroCard.style.background = data.epa_category.bg;
-  document.getElementById("hero-label").textContent = data.label;
-  document.getElementById("hero-label").style.color = data.color;
+  // Location + sensor + time
+  document.getElementById('res-location').textContent = data.location_label;
+  document.getElementById('res-station').textContent = data.station;
+  document.getElementById('res-updated').textContent = data.updated_ago || '';
+  if (!data.updated_ago) document.getElementById('res-station-wrap').textContent = data.station ? data.station : '';
 
-  // Air Card
-  const airCard = document.getElementById("air-card");
-  airCard.style.borderColor = data.epa_category.color;
-  document.getElementById("air-num").textContent = Math.round(data.aqi);
-  document.getElementById("air-num").style.color = data.epa_category.color;
-  document.getElementById("air-desc").textContent = data.epa_category.category;
+  // Headline & mascot
+  document.getElementById('res-headline').textContent = data.headline_friendly || data.headline;
+  document.getElementById('mascot').src = `/mascot_l${data.display_band}.png`;
+  document.getElementById('mascot').alt = `PionAir mascot for level ${data.level}`;
 
-  // Pollutant cards
+  // Pollutant values
   const p = data.pollutants || {};
-  document.getElementById("pm25-num").textContent = p.pm2_5 != null ? p.pm2_5.toFixed(1) : "N/A";
-  document.getElementById("o3-num").textContent = p.o3 != null ? p.o3.toFixed(1) : "N/A";
-  document.getElementById("no2-num").textContent = p.no2 != null ? p.no2.toFixed(1) : "N/A";
+  document.getElementById('pm25-num').textContent = p.pm2_5 != null ? p.pm2_5.toFixed(1) : 'N/A';
+  document.getElementById('o3-num').textContent  = p.o3    != null ? p.o3.toFixed(1)    : 'N/A';
+  document.getElementById('no2-num').textContent = p.no2   != null ? p.no2.toFixed(1)   : 'N/A';
 
-  // Label the PM2.5 tile with where its value came from
-  const pm25SrcEl = document.getElementById("pm25-src");
-  if (data.pm25_source === "manual") pm25SrcEl.textContent = "approx from AQI";
-  else if (data.pm25_source === "neighborhood") pm25SrcEl.textContent = "neighborhood avg";
-  else if (data.pm25_source === "live") pm25SrcEl.textContent = "live sensor";
-  else pm25SrcEl.textContent = "";
+  // Live sensor marker under PM2.5
+  const pmUnit = document.getElementById('pm25-unit');
+  if (data.pm25_source === 'live')         pmUnit.textContent = 'µg/m³ · live sensor';
+  else if (data.pm25_source === 'neighborhood') pmUnit.textContent = 'µg/m³ · neighborhood avg';
+  else if (data.pm25_source === 'manual')  pmUnit.textContent = 'µg/m³ · from manual AQI';
+  else pmUnit.textContent = 'µg/m³';
 
-  const note = document.getElementById("estimated-note");
-  note.style.display = data.pollutants_estimated ? "block" : "none";
-  document.getElementById("aqi-estimated-note").style.display = data.aqi_estimated ? "block" : "none";
-  document.getElementById("sensitive-note").style.display = data.sensitive_rule_active ? "block" : "none";
+  // Chips
+  applyChip(document.getElementById('pm25-chip'), data.chips.pm25);
+  applyChip(document.getElementById('o3-chip'),   data.chips.ozone);
+  applyChip(document.getElementById('no2-chip'),  data.chips.no2);
 
-  // NYC neighborhood context card (display only)
+  // "You" marker on scale
+  document.getElementById('mark-you').style.left = data.you_pct + '%';
+
+  // Scale help text
+  document.getElementById('scale-help-text').textContent = data.advisory;
+
+  // Notes
+  document.getElementById('sensitive-note').style.display      = data.sensitive_rule_active ? 'block' : 'none';
+  document.getElementById('aqi-estimated-note').style.display  = data.aqi_estimated         ? 'block' : 'none';
+
+  // NYC card
   const nyc = data.nyc_context;
-  const nycCard = document.getElementById("nyc-card");
+  const nycCard = document.getElementById('nyc-card');
   if (nyc) {
-    document.getElementById("nyc-pm").textContent =
+    document.getElementById('nyc-pm').textContent =
       `${nyc.name}: average PM2.5 of ${nyc.pm25_annual_mean} µg/m³ (${nyc.pm25_period}). NYC overall: ${nyc.citywide_pm25} µg/m³.`;
-    const cvEl = document.getElementById("nyc-cv");
+    const cvEl = document.getElementById('nyc-cv');
     if (nyc.cv_burden_per_100k != null) {
-      cvEl.textContent = `Modeled PM2.5-related heart and blood vessel hospitalizations (age 40+): about ${nyc.cv_burden_per_100k} per 100,000 adults per year (${nyc.cv_period} estimate).`;
-      cvEl.style.display = "block";
+      cvEl.textContent = `Modeled PM2.5-related heart & blood vessel hospitalizations (age 40+): about ${nyc.cv_burden_per_100k} per 100,000 adults per year (${nyc.cv_period} estimate).`;
+      cvEl.style.display = 'block';
     } else {
-      cvEl.style.display = "none";
+      cvEl.style.display = 'none';
     }
-    nycCard.style.display = "block";
+    nycCard.style.display = 'block';
   } else {
-    nycCard.style.display = "none";
+    nycCard.style.display = 'none';
   }
 
-  // Thermometer Pin mapped to 0.0 - 0.12 probability scale
-  const pin = document.getElementById("meter-pin");
-  const pinPos = Math.min(96, Math.max(4, ((data.meter_probability ?? data.probability) / 0.12) * 100));
-  pin.style.left = pinPos + "%";
-  pin.style.borderColor = data.color;
-  document.getElementById("meter-text-val").textContent = data.label;
-  document.getElementById("meter-text-val").style.color = data.color;
-
-  // Advisory
-  const advBox = document.getElementById("advisory-box");
-  advBox.style.background = data.epa_category.bg;
-  advBox.style.borderColor = data.color;
-  document.getElementById("advisory-title").textContent = data.headline;
-  document.getElementById("advisory-title").style.color = data.color;
-  document.getElementById("advisory-text").textContent = data.advisory;
-
-  // Trigger friendly modal only for Level 4 or 5 with AQI 101 or higher (decided by the server)
+  // Care circle alert
   if (data.care_circle_alert) {
     const hasAC = document.querySelector('input[name="has_ac"]:checked').value === 'yes';
     handleHighRiskAlert(hasAC, data.aqi);
@@ -1237,63 +889,62 @@ function displayResults(data) {
 }
 
 async function evaluateRisk() {
-  const btn = document.getElementById("submit-btn");
-  const status = document.getElementById("status");
+  const btn = document.getElementById('submit-btn');
+  const status = document.getElementById('status');
   const mode = document.querySelector('input[name="loc_mode"]:checked').value;
 
   btn.disabled = true;
-  status.textContent = "Connecting with nearby neighborhood sensors...";
+  status.textContent = 'Connecting with nearby neighborhood sensors...';
 
   const basePayload = {
-    age: parseInt(document.getElementById("age").value, 10),
-    hypertension: document.getElementById("hypertension").checked,
-    heart: document.getElementById("heart").checked,
+    age: parseInt(document.getElementById('age').value, 10),
+    hypertension: document.getElementById('hypertension').checked,
+    heart: document.getElementById('heart').checked,
     smoke_status: document.querySelector('input[name="smoke_status"]:checked').value,
-    fam_smoke: document.getElementById("fam_smoke").checked,
-    fam_stroke: document.getElementById("fam_stroke").checked,
+    fam_smoke: document.getElementById('fam_smoke').checked,
+    fam_stroke: document.getElementById('fam_stroke').checked,
     has_ac: document.querySelector('input[name="has_ac"]:checked').value === 'yes'
   };
 
   try {
     let payload = { ...basePayload };
-    if (mode === "address") {
-      const q = document.getElementById("address_input").value.trim();
-      if (!q) throw new Error("Please enter a zip code or city name.");
+    if (mode === 'address') {
+      const q = document.getElementById('address_input').value.trim();
+      if (!q) throw new Error('Please enter a zip code or city name.');
       payload.query = q;
-    } else if (mode === "device") {
-      status.textContent = "Getting phone GPS coordinates...";
+    } else if (mode === 'device') {
+      status.textContent = 'Getting phone GPS coordinates...';
       const pos = await new Promise((resolve, reject) => {
         navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 10000 });
       });
       payload.lat = pos.coords.latitude;
       payload.lon = pos.coords.longitude;
-    } else if (mode === "manual") {
-      const manualVal = parseFloat(document.getElementById("manual_aqi_input").value);
-      if (isNaN(manualVal) || manualVal < 0) throw new Error("Please enter a valid AQI number (e.g. 0 to 500).");
+    } else if (mode === 'manual') {
+      const manualVal = parseFloat(document.getElementById('manual_aqi_input').value);
+      if (isNaN(manualVal) || manualVal < 0) throw new Error('Please enter a valid AQI number (0 to 500).');
       payload.manual_aqi = manualVal;
     }
 
-    const response = await fetch("/api/evaluate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
+    const response = await fetch('/api/evaluate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
     const data = await response.json();
-    if (data.kind === "unavailable") {
+    if (data.kind === 'unavailable') {
       status.innerHTML = `
         <div class="unavailable-box">
           <div class="unavailable-title">😷 PionAir isn't working right now</div>
           <p>We couldn't load live air quality data for this location, so we can't give you a result. Please try again later.</p>
-          <p class="disclaimer" style="margin:12px 0 0;">Note: this prototype uses PurpleAir for live air data, which needs an API key (PURPLEAIR_API_KEY). If the key is missing, expired, or over its limit, or there is no sensor near you, this message appears. Inside NYC, the app falls back to the neighborhood average instead.</p>
         </div>`;
       return;
     }
     if (data.error) throw new Error(data.error);
 
-    status.textContent = "";
+    status.textContent = '';
     displayResults(data);
   } catch (err) {
-    status.textContent = "Notice: " + err.message;
+    status.textContent = 'Notice: ' + err.message;
   } finally {
     btn.disabled = false;
   }
@@ -1308,15 +959,31 @@ async function evaluateRisk() {
 # 5. SERVER DISPATCH
 # ------------------------------------------------------------------------------
 class DataUnavailable(Exception):
-    """Live air data is unavailable and there is no safe fallback (e.g. outside NYC without a working PurpleAir key).
-
-    The server converts this into a friendly 503 message rather than the raw traceback.
-    """
+    """Live air data is unavailable and there is no safe fallback."""
 
 
-# HTTP server handler that serves the HTML page and handles API requests for evaluating risk based on user input and air quality data
 class AppHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        # Serve the 8 mascot PNGs
+        if self.path.startswith('/mascot_') and self.path.endswith('.png'):
+            filename = self.path.lstrip('/')
+            safe = ''.join(c for c in filename if c.isalnum() or c in '._-')
+            if safe == filename:
+                try:
+                    with open(safe, 'rb') as f:
+                        data = f.read()
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'image/png')
+                    self.send_header('Content-Length', str(len(data)))
+                    self.send_header('Cache-Control', 'public, max-age=86400')
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                except FileNotFoundError:
+                    self.send_error(404)
+                    return
+
+        # Main page
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
@@ -1331,17 +998,16 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                 age = payload.get("age")
                 if isinstance(age, bool) or not isinstance(age, (int, float)) or not (18 <= age <= 120):
                     raise ValueError("Please enter an age between 18 and 120.")
-                ctx = None              # NYC neighborhood context (stays None for manual entry / outside NYC)
-                aqi_estimated = False   # True only when AQI comes from the NYC neighborhood average, not a live sensor
-                live_pm25 = None        # live sensor PM2.5, used only to compare with the neighborhood average
-                model_pm25 = None       # PM2.5 (ug/m3) that drives the air term in the score
-                pm25_source = "live"    # where the PM2.5 tile value came from: "live", "manual", "neighborhood"
-                # Check whether user provided a manual AQI value for testing
+                ctx = None
+                aqi_estimated = False
+                live_pm25 = None
+                model_pm25 = None
+                pm25_source = "live"
+                seconds_ago = None
                 if "manual_aqi" in payload:
                     aqi = float(payload["manual_aqi"])
                     label = f"Manual Input (AQI {aqi:.0f})"
                     station = "User Simulated Entry"
-                    # Approximate PM2.5 from entered AQI for display
                     if aqi <= 50:
                         approx_pm = (aqi / 50.0) * 9.0
                     elif aqi <= 100:
@@ -1365,16 +1031,12 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                         lon = payload["lon"]
                         label = f"Your Location ({lat:.3f}, {lon:.3f})"
 
-                    # NYC neighborhood context (None outside NYC or if the lookup fails)
-                    ctx = nyc_context(lat, lon, zip_hint=payload.get("query"))  # typed ZIPs resolve without a network call
+                    ctx = nyc_context(lat, lon, zip_hint=payload.get("query"))
 
                     try:
-                        aqi, station, pollutant, epa_pm25, humidity = fetch_purpleair_aqi(lat, lon)
+                        aqi, station, pollutant, epa_pm25, humidity, seconds_ago = fetch_purpleair_aqi(lat, lon)
                         live_pm25 = epa_pm25
                     except Exception as sensor_exc:
-                        # No usable live sensor. In NYC, fall back to the neighborhood's long-term PM2.5 average,
-                        # clearly flagged as an estimate (this includes a missing PurpleAir key; the reason is printed below).
-                        # Outside NYC there is no neighborhood average to fall back on, so keep the original error.
                         if not ctx:
                             raise DataUnavailable(str(sensor_exc)) from sensor_exc
                         print(f"[PurpleAir] {sensor_exc} -> using NYC neighborhood average for {ctx['name']}")
@@ -1386,22 +1048,17 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                         aqi_estimated = True
                         pm25_source = "neighborhood"
 
-                    model_pm25 = epa_pm25  # live sensor value, or the neighborhood average in the NYC fallback
+                    model_pm25 = epa_pm25
 
                     try:
                         pollutants = fetch_openweather_pollutants(lat, lon)
                         used_fallback_pollutants = False
                     except Exception:
-                        # OWM key not set yet, or request failed. Leave o3/no2 as None (shown as
-                        # N/A on the page) so we never imply a measured value we do not have.
                         pollutants = {"pm2_5": epa_pm25, "o3": None, "no2": None, "pm10": None, "so2": None, "co": None, "owm_aqi_index": None}
                         used_fallback_pollutants = True
 
-                    # The PM2.5 tile always shows the value that drives the score (live sensor, or the
-                    # NYC neighborhood average in the fallback), not OpenWeatherMap's modeled PM2.5.
                     pollutants["pm2_5"] = epa_pm25
 
-                # NO2, PM2.5, and O3 are passed for display only; risk is driven by AQI + clinical profile
                 prob, level, color, label_text, headline, advisory, model_level, meter_prob = compute_detailed_risk(
                     payload["age"],
                     payload["hypertension"],
@@ -1412,6 +1069,15 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                     aqi,
                     model_pm25,
                 )
+
+                display_band = LEVEL_TO_DISPLAY_BAND.get(level, 1)
+                you_pct = (display_band - 0.5) / 8.0 * 100.0
+                headline_friendly = LEVEL_HEADLINES.get(level, "")
+                chips = {
+                    "pm25": pm25_chip(pollutants.get("pm2_5")),
+                    "ozone": ozone_chip(pollutants.get("o3")),
+                    "no2":  no2_chip(pollutants.get("no2")),
+                }
 
                 resp = {
                     "location_label": label,
@@ -1438,10 +1104,15 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                     "nyc_context": ctx,
                     "aqi_estimated": aqi_estimated,
                     "live_pm25": live_pm25,
+                    # V2 UI additions:
+                    "display_band": display_band,
+                    "you_pct": round(you_pct, 2),
+                    "headline_friendly": headline_friendly,
+                    "chips": chips,
+                    "updated_ago": format_seconds_ago(seconds_ago),
                 }
                 self.send_response(200)
             except DataUnavailable as exc:
-                # Expected: no live air data and no neighborhood-average fallback. Not a crash.
                 print(f"[Air data unavailable] {exc}")
                 resp = {"error": "PionAir is not working right now.", "kind": "unavailable"}
                 self.send_response(503)
