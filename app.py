@@ -119,42 +119,44 @@ LEVEL_INFO = {lvl: (thr, color, label, headline, advisory) for thr, lvl, color, 
 
 
 # ------------------------------------------------------------------------------
-# V2 UI MAPPING: 5 backend levels -> 8-band display scale + friendly headlines
-# The backend's score (1-5) picks which of the 8 mascot variants to show and
-# where the "You" dot sits on the 8-segment scale.
+# V2 UI MAPPING: AQI 500 scale -> 8-band display + friendly headlines
+# The mascot and the "You" dot on the scale both reflect the AQI, split across
+# 8 bands that follow the EPA AQI categories:
+#   Band 1: AQI   0-50    Good
+#   Band 2: AQI  51-100   Moderate
+#   Band 3: AQI 101-150   Unhealthy for Sensitive Groups
+#   Band 4: AQI 151-200   Unhealthy
+#   Band 5: AQI 201-250   Very Unhealthy (lower)
+#   Band 6: AQI 251-300   Very Unhealthy (upper)
+#   Band 7: AQI 301-400   Hazardous (lower)
+#   Band 8: AQI 401-500   Hazardous (upper)
+# Sensitive groups (age 65+ or heart disease) get bumped up one band at AQI 101+.
 # ------------------------------------------------------------------------------
-LEVEL_TO_DISPLAY_BAND = {1: 1, 2: 3, 3: 5, 4: 7, 5: 8}
+def aqi_to_display_band(aqi: float, sensitive: bool = False) -> int:
+    a = round(aqi)
+    if a <= 50:    band = 1
+    elif a <= 100: band = 2
+    elif a <= 150: band = 3
+    elif a <= 200: band = 4
+    elif a <= 250: band = 5
+    elif a <= 300: band = 6
+    elif a <= 400: band = 7
+    else:          band = 8
+    if sensitive and a >= SENSITIVE_RULE_MIN_AQI:
+        band = min(8, band + 1)
+    return band
 
-LEVEL_HEADLINES = {
+
+BAND_HEADLINES = {
     1: "Air quality is crystal clear. Get out there and make the most of it!",
     2: "The air is decent today. Nothing to worry about, just keep an eye on it.",
     3: "The air's getting a little funky. Maybe don't overdo it outside.",
     4: "The air is pretty rough today. Best to keep outdoor time to a minimum.",
-    5: "Air quality is hazardous. Stay inside and keep windows closed.",
+    5: "Air quality is very unhealthy. Avoid outdoor activity if you can.",
+    6: "Air quality is very unhealthy. Stay inside and keep windows closed.",
+    7: "Air quality is hazardous. Stay inside, run indoor filtering if you have it.",
+    8: "Air quality is extremely hazardous. Stay indoors with sealed windows.",
 }
-
-# Pollutant chip (small status pill under each tile). Thresholds roughly follow EPA/WHO ranges
-# for a quick-read label, not for the score.
-def pm25_chip(pm):
-    if pm is None: return {"cls": "muted", "txt": "N/A"}
-    if pm <= 9:    return {"cls": "good",      "txt": "Good"}
-    if pm <= 35:   return {"cls": "moderate",  "txt": "Moderate"}
-    if pm <= 55:   return {"cls": "sensitive", "txt": "Sensitive groups"}
-    return               {"cls": "rough",     "txt": "Unhealthy"}
-
-def ozone_chip(o3):
-    if o3 is None: return {"cls": "muted", "txt": "N/A"}
-    if o3 <= 108:  return {"cls": "good",      "txt": "Good"}
-    if o3 <= 140:  return {"cls": "moderate",  "txt": "Moderate"}
-    if o3 <= 170:  return {"cls": "sensitive", "txt": "Sensitive groups"}
-    return               {"cls": "rough",     "txt": "Unhealthy"}
-
-def no2_chip(no2):
-    if no2 is None: return {"cls": "muted", "txt": "N/A"}
-    if no2 <= 54:   return {"cls": "good",      "txt": "Good"}
-    if no2 <= 100:  return {"cls": "moderate",  "txt": "Moderate"}
-    if no2 <= 361:  return {"cls": "sensitive", "txt": "Sensitive groups"}
-    return                {"cls": "rough",     "txt": "Unhealthy"}
 
 
 def is_sensitive_group(age: float, heart: bool) -> bool:
@@ -496,28 +498,39 @@ HTML_PAGE = """<!DOCTYPE html>
     }
     .mascot-wrap {
       display: flex; justify-content: center; align-items: center;
-      margin: 28px 0 10px; padding: 0 28px;
+      margin: 24px 0 10px; padding: 0 24px;
     }
-    .mascot-wrap img { width: 78%; max-width: 290px; display: block; border-radius: 12px; }
+    .mascot-wrap img { width: 82%; max-width: 320px; display: block; background: transparent; }
 
-    .pollutants { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 8px 20px 0; text-align: center; }
-    .pol-label { font-size: 13px; font-weight: 600; color: var(--ink-soft); display: inline-flex; align-items: center; gap: 4px; }
+    /* ---------- 4 metric tiles ---------- */
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      padding: 8px 20px 0;
+    }
+    @media (max-width: 460px) { .metrics { grid-template-columns: repeat(2, 1fr); } }
+    .metric {
+      background: #fff;
+      border: 1.5px solid var(--border);
+      border-radius: 18px;
+      padding: 14px 10px 12px;
+      text-align: center;
+    }
+    .metric.highlight { border-width: 2px; }
+    .metric-label {
+      font-size: 11px; font-weight: 700; color: var(--ink-soft);
+      letter-spacing: 0.04em; text-transform: uppercase; margin-bottom: 4px;
+    }
+    .metric-value { font-size: 26px; font-weight: 800; line-height: 1.15; letter-spacing: -0.02em; }
+    .metric-unit { font-size: 11px; color: var(--ink-soft); margin-top: 2px; font-weight: 600; }
+    .metric-desc { font-size: 11.5px; color: var(--ink-soft); margin-top: 6px; font-weight: 600; }
+    .metric.aqi .metric-desc { font-weight: 700; color: var(--ink); }
     .info-dot {
       display: inline-flex; width: 14px; height: 14px; border-radius: 50%;
       background: #e3e3e3; color: #777; font-size: 10px; align-items: center;
       justify-content: center; font-weight: 700;
     }
-    .pol-value { font-size: 28px; font-weight: 800; margin-top: 4px; letter-spacing: -0.02em; line-height: 1.1; }
-    .pol-unit { font-size: 11px; color: var(--ink-soft); margin-top: 2px; }
-    .chip {
-      display: inline-flex; align-items: center; gap: 6px; background: var(--pill-good);
-      padding: 5px 11px; border-radius: 999px; font-size: 11px; font-weight: 600; margin-top: 8px;
-    }
-    .chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--pill-good-dot); }
-    .chip.moderate { background: var(--pill-moderate); } .chip.moderate .dot { background: var(--pill-moderate-dot); }
-    .chip.sensitive { background: var(--pill-sensitive); } .chip.sensitive .dot { background: var(--pill-sensitive-dot); }
-    .chip.rough { background: var(--pill-rough); } .chip.rough .dot { background: var(--pill-rough-dot); }
-    .chip.muted { background: #ededed; } .chip.muted .dot { background: #999; }
 
     .card {
       margin: 22px 20px 0; background: #fff; border: 1px solid var(--border);
@@ -671,24 +684,27 @@ HTML_PAGE = """<!DOCTYPE html>
       <img id="mascot" src="/mascot_l4.png" alt="PionAir mascot">
     </div>
 
-    <div class="pollutants">
-      <div>
-        <div class="pol-label">Fine dust <span class="info-dot">i</span></div>
-        <div class="pol-value" id="pm25-num">--</div>
-        <div class="pol-unit"><span id="pm25-unit">µg/m³</span></div>
-        <div id="pm25-chip" class="chip"><span class="dot"></span>Good</div>
+    <div class="metrics">
+      <div class="metric aqi highlight" id="aqi-metric">
+        <div class="metric-label">AQI</div>
+        <div class="metric-value" id="aqi-num" style="color:#10b981;">--</div>
+        <div class="metric-desc" id="aqi-desc">--</div>
       </div>
-      <div>
-        <div class="pol-label">Ozone <span class="info-dot">i</span></div>
-        <div class="pol-value" id="o3-num">--</div>
-        <div class="pol-unit">µg/m³</div>
-        <div id="o3-chip" class="chip"><span class="dot"></span>Good</div>
+      <div class="metric">
+        <div class="metric-label">PM2.5</div>
+        <div class="metric-value" id="pm25-num" style="color:#6366f1;">--</div>
+        <div class="metric-unit">µg/m³</div>
+        <div class="metric-desc" id="pm25-src"></div>
       </div>
-      <div>
-        <div class="pol-label">Traffic gas <span class="info-dot">i</span></div>
-        <div class="pol-value" id="no2-num">--</div>
-        <div class="pol-unit">µg/m³</div>
-        <div id="no2-chip" class="chip"><span class="dot"></span>Good</div>
+      <div class="metric">
+        <div class="metric-label">Ozone (O₃)</div>
+        <div class="metric-value" id="o3-num" style="color:#0d9488;">--</div>
+        <div class="metric-unit">µg/m³</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">NO₂</div>
+        <div class="metric-value" id="no2-num" style="color:#0ea5e9;">--</div>
+        <div class="metric-unit">µg/m³</div>
       </div>
     </div>
 
@@ -813,11 +829,6 @@ function goBack() {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
-function applyChip(el, info) {
-  el.className = 'chip ' + (info.cls || '');
-  el.innerHTML = '<span class="dot"></span>' + info.txt;
-}
-
 function displayResults(data) {
   // Swap views
   document.getElementById('intake').style.display = 'none';
@@ -833,25 +844,29 @@ function displayResults(data) {
   // Headline & mascot
   document.getElementById('res-headline').textContent = data.headline_friendly || data.headline;
   document.getElementById('mascot').src = `/mascot_l${data.display_band}.png`;
-  document.getElementById('mascot').alt = `PionAir mascot for level ${data.level}`;
+  document.getElementById('mascot').alt = `PionAir mascot for band ${data.display_band}`;
 
-  // Pollutant values
+  // AQI tile - highlighted with EPA category color/text
+  const aqiNum = document.getElementById('aqi-num');
+  const aqiDesc = document.getElementById('aqi-desc');
+  const aqiMetric = document.getElementById('aqi-metric');
+  aqiNum.textContent = Math.round(data.aqi);
+  aqiNum.style.color = data.epa_category.color;
+  aqiDesc.textContent = data.epa_category.category;
+  aqiMetric.style.borderColor = data.epa_category.color;
+
+  // Pollutant values (same colors as original app)
   const p = data.pollutants || {};
   document.getElementById('pm25-num').textContent = p.pm2_5 != null ? p.pm2_5.toFixed(1) : 'N/A';
   document.getElementById('o3-num').textContent  = p.o3    != null ? p.o3.toFixed(1)    : 'N/A';
   document.getElementById('no2-num').textContent = p.no2   != null ? p.no2.toFixed(1)   : 'N/A';
 
-  // Live sensor marker under PM2.5
-  const pmUnit = document.getElementById('pm25-unit');
-  if (data.pm25_source === 'live')         pmUnit.textContent = 'µg/m³ · live sensor';
-  else if (data.pm25_source === 'neighborhood') pmUnit.textContent = 'µg/m³ · neighborhood avg';
-  else if (data.pm25_source === 'manual')  pmUnit.textContent = 'µg/m³ · from manual AQI';
-  else pmUnit.textContent = 'µg/m³';
-
-  // Chips
-  applyChip(document.getElementById('pm25-chip'), data.chips.pm25);
-  applyChip(document.getElementById('o3-chip'),   data.chips.ozone);
-  applyChip(document.getElementById('no2-chip'),  data.chips.no2);
+  // PM2.5 source label
+  const pmSrc = document.getElementById('pm25-src');
+  if (data.pm25_source === 'live')              pmSrc.textContent = 'live sensor';
+  else if (data.pm25_source === 'neighborhood') pmSrc.textContent = 'neighborhood avg';
+  else if (data.pm25_source === 'manual')       pmSrc.textContent = 'from manual AQI';
+  else pmSrc.textContent = '';
 
   // "You" marker on scale
   document.getElementById('mark-you').style.left = data.you_pct + '%';
@@ -1070,14 +1085,11 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                     model_pm25,
                 )
 
-                display_band = LEVEL_TO_DISPLAY_BAND.get(level, 1)
+                # Mascot + "You" dot both reflect the 500-AQI scale, bumped 1 step for sensitive groups
+                sensitive_now = is_sensitive_group(payload["age"], payload["heart"])
+                display_band = aqi_to_display_band(aqi, sensitive=sensitive_now)
                 you_pct = (display_band - 0.5) / 8.0 * 100.0
-                headline_friendly = LEVEL_HEADLINES.get(level, "")
-                chips = {
-                    "pm25": pm25_chip(pollutants.get("pm2_5")),
-                    "ozone": ozone_chip(pollutants.get("o3")),
-                    "no2":  no2_chip(pollutants.get("no2")),
-                }
+                headline_friendly = BAND_HEADLINES.get(display_band, "")
 
                 resp = {
                     "location_label": label,
@@ -1108,7 +1120,6 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                     "display_band": display_band,
                     "you_pct": round(you_pct, 2),
                     "headline_friendly": headline_friendly,
-                    "chips": chips,
                     "updated_ago": format_seconds_ago(seconds_ago),
                 }
                 self.send_response(200)
