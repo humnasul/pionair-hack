@@ -500,7 +500,10 @@ HTML_PAGE = """<!DOCTYPE html>
       display: flex; justify-content: center; align-items: center;
       margin: 24px 0 10px; padding: 0 24px;
     }
-    .mascot-wrap img { width: 82%; max-width: 320px; display: block; background: transparent; }
+    .mascot-wrap img {
+      width: 82%; max-width: 320px; display: block;
+      background: transparent; border: none; outline: none; box-shadow: none;
+    }
 
     /* ---------- 4 metric tiles ---------- */
     .metrics {
