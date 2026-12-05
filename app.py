@@ -484,14 +484,24 @@ HTML_PAGE = """<!DOCTYPE html>
     .loc-time { font-size: 12px; color: var(--ink-soft); margin-top: 2px; }
     .menu-btn {
       background: none; border: none; cursor: pointer;
-      width: 32px; height: 32px; display: flex; align-items: center; justify-content: center;
-      padding: 0;
+      width: 36px; height: 36px; display: flex; align-items: center; justify-content: center;
+      padding: 0; border-radius: 50%;
+      transition: background 0.15s;
     }
-    .menu-btn span { display: block; width: 22px; height: 2px; background: var(--ink); position: relative; }
-    .menu-btn span::before, .menu-btn span::after {
-      content: ''; position: absolute; left: 0; width: 22px; height: 2px; background: var(--ink);
+    .menu-btn:hover { background: #f0efea; }
+    .menu-btn svg { width: 22px; height: 22px; stroke: var(--ink); fill: none; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
+
+    .refresh-btn {
+      background: none; border: none; padding: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 24px; height: 24px; cursor: pointer; margin-left: 4px;
+      border-radius: 50%; transition: background 0.15s;
     }
-    .menu-btn span::before { top: -7px; } .menu-btn span::after { top: 7px; }
+    .refresh-btn:hover { background: #f0efea; }
+    .refresh-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .refresh-btn svg { width: 16px; height: 16px; stroke: var(--ink); fill: none; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
+    .refresh-btn.spinning svg { animation: spin 0.9s linear infinite; }
+    @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
     .headline {
       padding: 18px 28px 0; font-size: 23px; font-weight: 800;
       line-height: 1.25; letter-spacing: -0.01em; text-align: center;
@@ -576,16 +586,118 @@ HTML_PAGE = """<!DOCTYPE html>
       border-radius: 12px; padding: 10px 14px; margin: 14px 20px 0; line-height: 1.5;
     }
 
-    .circle-row {
-      margin: 20px 20px 0; padding: 18px 4px 4px; display: flex;
-      justify-content: space-between; align-items: center; border-top: 1px solid var(--border);
+    .share-row {
+      margin: 20px 20px 0; padding: 18px 0 0;
+      border-top: 1px solid var(--border);
     }
-    .circle-label b { display: block; font-size: 15px; font-weight: 700; margin-bottom: 3px; }
-    .circle-label span { font-size: 13px; color: var(--ink-soft); }
-    .invite-btn {
-      background: #fff; border: 1px solid var(--border); border-radius: 999px;
-      padding: 10px 16px; font-size: 13px; font-weight: 600; display: inline-flex;
-      align-items: center; gap: 6px; cursor: pointer; font-family: inherit;
+    .share-heading {
+      font-size: 15px; font-weight: 700; margin-bottom: 4px;
+    }
+    .share-sub {
+      font-size: 13px; color: var(--ink-soft); margin-bottom: 14px; line-height: 1.4;
+    }
+    .share-btn {
+      width: 100%;
+      background: var(--ink); color: #fff; border: none;
+      border-radius: 999px; padding: 15px 20px;
+      font-size: 15px; font-weight: 700; cursor: pointer;
+      font-family: inherit;
+      display: flex; align-items: center; justify-content: center; gap: 10px;
+    }
+    .share-btn:disabled { background: #94a3b8; cursor: not-allowed; }
+    .share-btn svg { width: 18px; height: 18px; }
+    .share-toast {
+      position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%);
+      background: #0f0f10; color: #fff; padding: 12px 20px;
+      border-radius: 999px; font-size: 14px; font-weight: 600;
+      opacity: 0; transition: opacity 0.2s;
+      pointer-events: none; z-index: 10000;
+    }
+    .share-toast.show { opacity: 1; }
+
+    /* hidden share card renderer (off-screen) */
+    #share-card {
+      position: absolute; left: -99999px; top: 0;
+      width: 1080px; height: 920px;
+      font-family: 'Figtree', sans-serif;
+      color: #0f0f10;
+      background: linear-gradient(180deg, #ffffff 0%, #f7faf8 100%);
+      padding: 36px 48px 28px;
+      box-sizing: border-box;
+      display: flex; flex-direction: column;
+    }
+    #share-card .sc-top { display: flex; justify-content: space-between; align-items: flex-start; }
+    #share-card .sc-loc-wrap { display: flex; flex-direction: column; gap: 4px; }
+    #share-card .sc-loc-label { font-size: 24px; font-weight: 800; color: #6b6b70; letter-spacing: 0.12em; text-transform: uppercase; }
+    #share-card .sc-loc-name { font-size: 42px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.1; }
+    #share-card .sc-pill {
+      display: inline-flex; align-items: center; gap: 10px;
+      background: #f0efea; color: #0f0f10;
+      padding: 12px 20px; border-radius: 999px;
+      font-size: 22px; font-weight: 800;
+      margin-top: 10px; align-self: flex-start;
+    }
+    #share-card .sc-badge {
+      background: #0f0f10; color: #fff; padding: 10px 18px; border-radius: 999px;
+      font-size: 15px; font-weight: 700; display: inline-flex; align-items: center; gap: 8px;
+    }
+    #share-card .sc-badge .dot { width: 8px; height: 8px; background: #2fae58; border-radius: 50%; display: inline-block; }
+    #share-card .sc-mascot-wrap { display: flex; justify-content: center; margin: -8px 0 -4px; }
+    #share-card .sc-mascot-wrap img { width: 240px; height: auto; display: block; }
+    #share-card .sc-headline { font-size: 32px; font-weight: 800; line-height: 1.2; letter-spacing: -0.02em; text-align: center; padding: 0 20px; }
+    #share-card .sc-scale-card {
+      margin-top: 10px; background: #fff; border: 2px solid #e8e6e0;
+      border-radius: 20px; padding: 16px 22px;
+    }
+    #share-card .sc-scale-title { display: flex; flex-direction: column; gap: 2px; margin-bottom: 24px; }
+    #share-card .sc-scale-small { font-size: 14px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: #6b6b70; }
+    #share-card .sc-scale-big { font-size: 20px; font-weight: 800; letter-spacing: -0.01em; color: #0f0f10; }
+    #share-card .sc-scale-row { position: relative; }
+    #share-card .sc-markers {
+      position: absolute; left: 0; right: 0; top: -26px; height: 22px;
+      font-size: 15px; font-weight: 800; color: #0f0f10;
+    }
+    #share-card .sc-markers span {
+      position: absolute; transform: translateX(-50%); text-align: center; white-space: nowrap;
+    }
+    #share-card .sc-markers span::after { content: '•'; display: block; font-size: 18px; line-height: 10px; margin-top: 2px; }
+    #share-card .sc-scale {
+      display: grid; grid-template-columns: repeat(8, 1fr);
+      height: 34px; border-radius: 10px; overflow: hidden; gap: 2px;
+    }
+    #share-card .sc-scale div { display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 800; color: #1a1a1a; }
+    #share-card .sc-s1 { background: #1f9e4e; } #share-card .sc-s2 { background: #7ec93b; }
+    #share-card .sc-s3 { background: #c7e237; } #share-card .sc-s4 { background: #ffe44a; }
+    #share-card .sc-s5 { background: #ffb13a; } #share-card .sc-s6 { background: #ff7a2a; }
+    #share-card .sc-s7 { background: #e34522; color: #fff; } #share-card .sc-s8 { background: #a01c0f; color: #fff; }
+    #share-card .sc-scale-ends { display: flex; justify-content: space-between; font-size: 14px; color: #6b6b70; margin-top: 6px; font-weight: 700; }
+    #share-card .sc-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 10px; }
+    #share-card .sc-metric {
+      background: #fff; border: 2px solid #e8e6e0; border-radius: 18px;
+      padding: 14px 8px 12px; text-align: center;
+    }
+    #share-card .sc-metric.sc-aqi { border-width: 3px; }
+    #share-card .sc-m-label { font-size: 13px; font-weight: 700; color: #6b6b70; letter-spacing: 0.05em; text-transform: uppercase; margin-bottom: 2px; }
+    #share-card .sc-m-val { font-size: 38px; font-weight: 900; line-height: 1.1; letter-spacing: -0.02em; }
+    #share-card .sc-m-unit { font-size: 12px; color: #6b6b70; margin-top: 2px; font-weight: 600; }
+    #share-card .sc-m-desc { font-size: 13px; color: #0f0f10; margin-top: 4px; font-weight: 700; }
+    #share-card .sc-footer {
+      margin-top: 20px; display: flex; justify-content: space-between; align-items: center;
+      padding-top: 20px; border-top: 1.5px dashed #d8d6d0;
+    }
+    #share-card .sc-brand-name { font-size: 30px; font-weight: 900; letter-spacing: -0.03em; }
+    #share-card .sc-brand-tag { font-size: 15px; font-weight: 600; color: #6b6b70; line-height: 1.3; }
+    #share-card .sc-brand-url {
+      font-size: 17px; font-weight: 800; color: #0f0f10;
+      background: #fff; border: 2px solid #0f0f10;
+      padding: 10px 16px; border-radius: 999px;
+    }
+    #share-card .sc-disclaimer {
+      margin-top: 12px; text-align: center;
+      font-size: 16px; font-weight: 700; color: #4a4a50; line-height: 1.35;
+    }
+    #share-card .sc-disclaimer b {
+      color: #c0392b; font-weight: 900; font-size: 18px; letter-spacing: 0.01em;
     }
 
     .sources {
@@ -675,10 +787,17 @@ HTML_PAGE = """<!DOCTYPE html>
   <div id="result">
     <div class="top-header">
       <div>
-        <div class="loc"><span id="res-location">--</span> <span style="font-size:14px;">⟳</span></div>
+        <div class="loc">
+          <span id="res-location">--</span>
+          <button class="refresh-btn" id="refresh-btn" onclick="refreshResult()" title="Refresh air data">
+            <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
         <div class="loc-time"><span id="res-updated">--</span><span id="res-station-wrap"> · <span id="res-station">--</span></span></div>
       </div>
-      <button class="menu-btn" onclick="goBack()" title="Back to intake"><span></span></button>
+      <button class="menu-btn" onclick="goBack()" title="Edit your answers">
+        <svg viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+      </button>
     </div>
 
     <div class="headline" id="res-headline">--</div>
@@ -739,9 +858,17 @@ HTML_PAGE = """<!DOCTYPE html>
       <div class="caveat">Neighborhood PM2.5 is a yearly average from the NYC Health Department's air quality data (NYC Open Data, "Air Quality"). These long-term background figures do not change your score.</div>
     </div>
 
-    <div class="circle-row">
-      <div class="circle-label"><b>Your circle</b><span>No one connected yet</span></div>
-      <button class="invite-btn">+ Invite</button>
+    <div class="share-row">
+      <div class="share-heading">Share your air check</div>
+      <div class="share-sub">Send your personalized air quality card to friends or family over Messages, email, or anywhere else.</div>
+      <button class="share-btn" id="share-btn" onclick="shareResult()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 12v8a2 2 0 002 2h12a2 2 0 002-2v-8"/>
+          <polyline points="16 6 12 2 8 6"/>
+          <line x1="12" y1="2" x2="12" y2="15"/>
+        </svg>
+        <span id="share-btn-label">Share my result</span>
+      </button>
     </div>
 
     <div class="sources">
@@ -749,6 +876,72 @@ HTML_PAGE = """<!DOCTYPE html>
     </div>
   </div>
 </div>
+
+<!-- Hidden share card used by html2canvas to generate the PNG -->
+<div id="share-card">
+  <div class="sc-top">
+    <div class="sc-loc-wrap">
+      <div class="sc-loc-label">Air check · for you</div>
+      <div class="sc-loc-name" id="sc-loc-name">Your area</div>
+      <div class="sc-pill">✨ <span>Personalized for your health profile</span></div>
+    </div>
+    <div class="sc-badge"><span class="dot"></span><span id="sc-badge-text">Live sensor</span></div>
+  </div>
+  <div class="sc-mascot-wrap"><img id="sc-mascot" src="/mascot_l1.png" alt=""></div>
+  <div class="sc-headline" id="sc-headline">--</div>
+  <div class="sc-scale-card">
+    <div class="sc-scale-title">
+      <div class="sc-scale-small">Your personalized</div>
+      <div class="sc-scale-big">Air quality tolerance level</div>
+    </div>
+    <div class="sc-scale-row">
+      <div class="sc-markers"><span id="sc-you" style="left: 6.25%;">You</span></div>
+      <div class="sc-scale">
+        <div class="sc-s1">1</div><div class="sc-s2">2</div><div class="sc-s3">3</div><div class="sc-s4">4</div>
+        <div class="sc-s5">5</div><div class="sc-s6">6</div><div class="sc-s7">7</div><div class="sc-s8">8</div>
+      </div>
+    </div>
+    <div class="sc-scale-ends"><span>Safe</span><span>Harmful</span></div>
+  </div>
+  <div class="sc-metrics">
+    <div class="sc-metric sc-aqi" id="sc-aqi-metric">
+      <div class="sc-m-label">AQI</div>
+      <div class="sc-m-val" id="sc-aqi-num" style="color:#10b981;">--</div>
+      <div class="sc-m-desc" id="sc-aqi-desc">--</div>
+    </div>
+    <div class="sc-metric">
+      <div class="sc-m-label">PM2.5</div>
+      <div class="sc-m-val" id="sc-pm25-num" style="color:#6366f1;">--</div>
+      <div class="sc-m-unit">µg/m³</div>
+    </div>
+    <div class="sc-metric">
+      <div class="sc-m-label">Ozone (O₃)</div>
+      <div class="sc-m-val" id="sc-o3-num" style="color:#0d9488;">--</div>
+      <div class="sc-m-unit">µg/m³</div>
+    </div>
+    <div class="sc-metric">
+      <div class="sc-m-label">NO₂</div>
+      <div class="sc-m-val" id="sc-no2-num" style="color:#0ea5e9;">--</div>
+      <div class="sc-m-unit">µg/m³</div>
+    </div>
+  </div>
+  <div class="sc-footer">
+    <div>
+      <div class="sc-brand-name">PionAir</div>
+      <div class="sc-brand-tag">Personalized NYC air quality,<br>built around you.</div>
+    </div>
+    <div class="sc-brand-url" id="sc-url">pionair.onrender.com</div>
+  </div>
+  <div class="sc-disclaimer">
+    <b>Not medical advice.</b> PionAir is a research prototype. It is not clinically validated — talk to a healthcare professional about anything concerning your health.
+  </div>
+</div>
+
+<!-- Toast for share status -->
+<div class="share-toast" id="share-toast">Copied to clipboard</div>
+
+<!-- html2canvas for generating the share-card PNG -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 
 <!-- Care circle modal -->
 <div class="modal-overlay" id="safety-modal">
@@ -762,6 +955,8 @@ HTML_PAGE = """<!DOCTYPE html>
 
 <script>
 let currentEvaluatedAQI = 50;
+let lastResult = null;   // stores the last displayResults payload, for the share card
+let lastPayload = null;  // stores the last API request payload, for the refresh button
 
 function toggleMode() {
   const mode = document.querySelector('input[name="loc_mode"]:checked').value;
@@ -832,7 +1027,52 @@ function goBack() {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+async function refreshResult() {
+  if (!lastPayload) return;
+  const btn = document.getElementById('refresh-btn');
+  btn.classList.add('spinning');
+  btn.disabled = true;
+  try {
+    // For GPS mode, grab fresh coordinates so a user walking around gets a fresh sensor fix.
+    if (lastPayload.lat != null && lastPayload.lon != null
+        && lastPayload.manual_aqi == null && lastPayload.query == null) {
+      try {
+        const pos = await new Promise((resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 7000 });
+        });
+        lastPayload.lat = pos.coords.latitude;
+        lastPayload.lon = pos.coords.longitude;
+      } catch (e) {
+        // keep the cached coords if the user denies or it times out
+      }
+    }
+
+    const response = await fetch('/api/evaluate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(lastPayload)
+    });
+    const data = await response.json();
+    if (data.kind === 'unavailable') {
+      showToast("Couldn't refresh — air data unavailable");
+      return;
+    }
+    if (data.error) {
+      showToast('Refresh failed: ' + data.error);
+      return;
+    }
+    displayResults(data);
+  } catch (err) {
+    console.error('Refresh failed:', err);
+    showToast('Refresh failed — try again');
+  } finally {
+    btn.classList.remove('spinning');
+    btn.disabled = false;
+  }
+}
+
 function displayResults(data) {
+  lastResult = data;
   // Swap views
   document.getElementById('intake').style.display = 'none';
   document.getElementById('result').style.display = 'block';
@@ -943,6 +1183,7 @@ async function evaluateRisk() {
       payload.manual_aqi = manualVal;
     }
 
+    lastPayload = payload;   // remember for the refresh button
     const response = await fetch('/api/evaluate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -964,6 +1205,139 @@ async function evaluateRisk() {
   } catch (err) {
     status.textContent = 'Notice: ' + err.message;
   } finally {
+    btn.disabled = false;
+  }
+}
+
+// ---------- Share card generation ----------
+function showToast(msg) {
+  const toast = document.getElementById('share-toast');
+  toast.textContent = msg;
+  toast.classList.add('show');
+  setTimeout(() => toast.classList.remove('show'), 2500);
+}
+
+function populateShareCard(data) {
+  // Location: pull the short piece before the first comma (e.g. "Manhattan, NY, ..." -> "Manhattan, NY")
+  const locBits = (data.location_label || '').split(',');
+  const shortLoc = locBits.length >= 2
+    ? `${locBits[0].trim()}, ${locBits[1].trim()}`
+    : (data.location_label || 'Your area');
+  document.getElementById('sc-loc-name').textContent = shortLoc;
+
+  // Badge
+  let badge = 'Live sensor';
+  if (data.aqi_estimated) badge = 'Neighborhood avg';
+  else if (data.pm25_source === 'manual') badge = 'Manual input';
+  document.getElementById('sc-badge-text').textContent = badge;
+
+  // Mascot + headline
+  document.getElementById('sc-mascot').src = `/mascot_l${data.display_band}.png`;
+  document.getElementById('sc-headline').textContent = data.headline_friendly || data.label || '';
+
+  // You position on scale
+  document.getElementById('sc-you').style.left = (data.you_pct) + '%';
+
+  // AQI tile (+ EPA color border)
+  const aqiNum = document.getElementById('sc-aqi-num');
+  const aqiDesc = document.getElementById('sc-aqi-desc');
+  const aqiMetric = document.getElementById('sc-aqi-metric');
+  aqiNum.textContent = Math.round(data.aqi);
+  aqiNum.style.color = data.epa_category.color;
+  aqiDesc.textContent = data.epa_category.category;
+  aqiMetric.style.borderColor = data.epa_category.color;
+  aqiMetric.style.background = data.epa_category.bg || '#fff';
+
+  // Other pollutants
+  const p = data.pollutants || {};
+  document.getElementById('sc-pm25-num').textContent = p.pm2_5 != null ? p.pm2_5.toFixed(1) : 'N/A';
+  document.getElementById('sc-o3-num').textContent  = p.o3    != null ? p.o3.toFixed(1)    : 'N/A';
+  document.getElementById('sc-no2-num').textContent = p.no2   != null ? p.no2.toFixed(1)   : 'N/A';
+
+  // URL — use current host so sharing works from any deployment
+  document.getElementById('sc-url').textContent = window.location.hostname || 'pionair';
+}
+
+async function renderShareCardToBlob() {
+  const node = document.getElementById('share-card');
+  // Render at 2x for sharp image
+  const canvas = await html2canvas(node, {
+    scale: 2,
+    backgroundColor: '#ffffff',
+    useCORS: true,
+    logging: false,
+    width: 1080,
+    height: 920,
+  });
+  return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+}
+
+async function shareResult() {
+  const btn = document.getElementById('share-btn');
+  const label = document.getElementById('share-btn-label');
+  if (!lastResult) {
+    showToast('Run an air check first');
+    return;
+  }
+  if (typeof html2canvas === 'undefined') {
+    showToast('Sharing tool still loading — try again in a moment');
+    return;
+  }
+
+  btn.disabled = true;
+  label.textContent = 'Preparing card…';
+
+  try {
+    populateShareCard(lastResult);
+
+    // Give the browser a tick to render the populated card and load the mascot
+    await new Promise(r => setTimeout(r, 80));
+    const mascotImg = document.getElementById('sc-mascot');
+    if (!mascotImg.complete) {
+      await new Promise(r => { mascotImg.onload = r; mascotImg.onerror = r; });
+    }
+
+    const blob = await renderShareCardToBlob();
+    const file = new File([blob], 'pionair-air-check.png', { type: 'image/png' });
+
+    const text = `My personalized air quality check from PionAir. ${window.location.href}`;
+
+    // Try native share with file first
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({
+          files: [file],
+          title: 'My PionAir air check',
+          text: text,
+        });
+        label.textContent = 'Share my result';
+        btn.disabled = false;
+        return;
+      } catch (e) {
+        if (e.name === 'AbortError') {
+          label.textContent = 'Share my result';
+          btn.disabled = false;
+          return;
+        }
+        // fall through to download
+      }
+    }
+
+    // Fallback: download the image
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'pionair-air-check.png';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Saved — share the image anywhere!');
+  } catch (err) {
+    console.error('Share failed:', err);
+    showToast('Could not generate card — try again');
+  } finally {
+    label.textContent = 'Share my result';
     btn.disabled = false;
   }
 }
