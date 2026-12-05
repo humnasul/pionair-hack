@@ -239,15 +239,28 @@ def get_epa_aqi_category(aqi: float) -> dict:
 
 
 def geocode_address(query: str) -> tuple[float, float, str]:
-    encoded = urllib.parse.quote(query.strip())
-    url = f"https://nominatim.openstreetmap.org/search?q={encoded}&format=json&limit=1&countrycodes=us"
-    req = urllib.request.Request(url, headers={"User-Agent": "PlayfulHealthAir/9.0 (community-check)"})
+    q = query.strip()
+    headers = {"User-Agent": "PlayfulHealthAir/9.0 (community-check)"}
+
+    # 5-digit all-numeric input -> treat as a US ZIP code, using Nominatim's structured
+    # postalcode query. A free-form 'q=10051' search gets matched to a street number in
+    # Chicago, which is why typing a NYC ZIP like 10051 previously returned Mount Greenwood, IL.
+    if q.isdigit() and len(q) == 5:
+        url = f"https://nominatim.openstreetmap.org/search?postalcode={q}&country=United+States&format=json&limit=1"
+    else:
+        encoded = urllib.parse.quote(q)
+        url = f"https://nominatim.openstreetmap.org/search?q={encoded}&format=json&limit=1&countrycodes=us"
+
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=10) as resp:
         data = json.loads(resp.read().decode("utf-8"))
 
+    # Final fallback: unrestricted free-form search (any country) so odd user input still
+    # resolves, rather than hard-failing.
     if not data:
+        encoded = urllib.parse.quote(q)
         fallback_url = f"https://nominatim.openstreetmap.org/search?q={encoded}&format=json&limit=1"
-        req_fallback = urllib.request.Request(fallback_url, headers={"User-Agent": "PlayfulHealthAir/9.0 (community-check)"})
+        req_fallback = urllib.request.Request(fallback_url, headers=headers)
         with urllib.request.urlopen(req_fallback, timeout=10) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         if not data:
@@ -642,9 +655,9 @@ HTML_PAGE = """<!DOCTYPE html>
       font-size: 15px; font-weight: 700; display: inline-flex; align-items: center; gap: 8px;
     }
     #share-card .sc-badge .dot { width: 8px; height: 8px; background: #2fae58; border-radius: 50%; display: inline-block; }
-    #share-card .sc-mascot-wrap { display: flex; justify-content: center; margin: -8px 0 -4px; }
-    #share-card .sc-mascot-wrap img { width: 240px; height: auto; display: block; }
-    #share-card .sc-headline { font-size: 32px; font-weight: 800; line-height: 1.2; letter-spacing: -0.02em; text-align: center; padding: 0 20px; }
+    #share-card .sc-mascot-wrap { display: flex; justify-content: center; margin: 16px 0 8px; }
+    #share-card .sc-mascot-wrap img { width: 280px; height: auto; display: block; }
+    #share-card .sc-headline { font-size: 32px; font-weight: 800; line-height: 1.25; letter-spacing: -0.02em; text-align: center; padding: 0 24px; margin-top: 4px; }
     #share-card .sc-scale-card {
       margin-top: 10px; background: #fff; border: 2px solid #e8e6e0;
       border-radius: 20px; padding: 16px 22px;
@@ -682,8 +695,8 @@ HTML_PAGE = """<!DOCTYPE html>
     #share-card .sc-m-unit { font-size: 12px; color: #6b6b70; margin-top: 2px; font-weight: 600; }
     #share-card .sc-m-desc { font-size: 13px; color: #0f0f10; margin-top: 4px; font-weight: 700; }
     #share-card .sc-footer {
-      margin-top: 20px; display: flex; justify-content: space-between; align-items: center;
-      padding-top: 20px; border-top: 1.5px dashed #d8d6d0;
+      margin-top: auto; display: flex; justify-content: space-between; align-items: center;
+      padding-top: 18px; border-top: 1.5px dashed #d8d6d0;
     }
     #share-card .sc-brand-name { font-size: 30px; font-weight: 900; letter-spacing: -0.03em; }
     #share-card .sc-brand-tag { font-size: 15px; font-weight: 600; color: #6b6b70; line-height: 1.3; }
@@ -693,7 +706,7 @@ HTML_PAGE = """<!DOCTYPE html>
       padding: 10px 16px; border-radius: 999px;
     }
     #share-card .sc-disclaimer {
-      margin-top: 12px; text-align: center;
+      margin-top: 14px; text-align: center;
       font-size: 16px; font-weight: 700; color: #4a4a50; line-height: 1.35;
     }
     #share-card .sc-disclaimer b {
