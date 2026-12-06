@@ -806,7 +806,7 @@ HTML_PAGE = """<!DOCTYPE html>
             <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
           </button>
         </div>
-        <div class="loc-time"><span id="res-updated">--</span><span id="res-station-wrap"> · <span id="res-station">--</span></span></div>
+        <div class="loc-time"><span id="res-updated"></span><span id="res-sep" style="display:none;"> · </span><span id="res-station"></span></div>
       </div>
       <button class="menu-btn" onclick="goBack()" title="Edit your answers">
         <svg viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
@@ -1091,11 +1091,11 @@ function displayResults(data) {
   document.getElementById('result').style.display = 'block';
   window.scrollTo({ top: 0, behavior: 'instant' });
 
-  // Location + sensor + time
-  document.getElementById('res-location').textContent = data.location_label;
-  document.getElementById('res-station').textContent = data.station;
-  document.getElementById('res-updated').textContent = data.updated_ago || '';
-  if (!data.updated_ago) document.getElementById('res-station-wrap').textContent = data.station ? data.station : '';
+  // Location + sensor + time (fully reset each time so no stale text survives an edit)
+  document.getElementById('res-location').textContent = data.location_label || '';
+  document.getElementById('res-updated').textContent  = data.updated_ago    || '';
+  document.getElementById('res-station').textContent  = data.station        || '';
+  document.getElementById('res-sep').style.display    = (data.updated_ago && data.station) ? 'inline' : 'none';
 
   // Headline & mascot
   document.getElementById('res-headline').textContent = data.headline_friendly || data.headline;
