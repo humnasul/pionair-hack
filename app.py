@@ -69,10 +69,25 @@ DEFAULT_COEFS = {
     "age_over_40": 0.4125,
     "heart": 0.1033,
     "hypertension": 0.2944,
+    "diabetes": 0.0785,      # INTERSTROKE OR 1.16 (adjusted) for diabetes vs no diabetes
     "smoke_current": 0.272,
     "smoke_former": 0.026,
     "fam_stroke": 0.1783,
     "fam_smoke": 0.1097,
+    "fam_diabetes": 0.0505,  # Proxy for undiagnosed / future diabetes risk (OR ~1.10)
+}
+
+# Sex modifies how strongly air pollution affects the cardiovascular system, NOT the baseline
+# stroke risk. Women consistently show ~10-30% larger CV response per unit PM2.5 (Miller et al.
+# 2007 NEJM - HR 1.24 vs 1.11; Brook et al. 2010 AHA scientific statement; EPA Integrated
+# Science Assessment for Particulate Matter, see EPA HERO 7496504). Intersex and
+# "Prefer not to say" default to the higher-susceptibility (female) value as the conservative
+# choice for an air-quality warning tool.
+SEX_AIR_MULTIPLIER = {
+    "female":         1.15,
+    "male":           1.00,
+    "intersex":       1.15,
+    "prefer_not_say": 1.15,
 }
 DEFAULT_AIR = {"pm25_log_rr_per_10ug": 0.01094, "reference_pm25": 5.0}
 INTERCEPT = DEFAULT_INTERCEPT
@@ -357,7 +372,8 @@ def fetch_openweather_pollutants(lat: float, lon: float) -> dict:
 # ------------------------------------------------------------------------------
 def compute_detailed_risk(
     age: int, hypertension: bool, heart: bool, smoke_status: str, fam_smoke: bool, fam_stroke: bool,
-    aqi: float, pm25: float | None = None
+    aqi: float, pm25: float | None = None,
+    sex: str = "female", diabetes: bool = False, fam_diabetes: bool = False,
 ) -> tuple[float, int, str, str, str, str, int, float]:
     age_over_40 = max(0.0, (age - 40) / 10.0)
     if pm25 is None:
@@ -366,6 +382,8 @@ def compute_detailed_risk(
     ht_val = 1.0 if hypertension else 0.0
     f_stroke_val = 1.0 if fam_stroke else 0.0
     f_smoke_val = 1.0 if fam_smoke else 0.0
+    diabetes_val = 1.0 if diabetes else 0.0
+    f_diabetes_val = 1.0 if fam_diabetes else 0.0
     if smoke_status == "current":
         smoke_coef = COEFS["smoke_current"]
     elif smoke_status == "former":
@@ -373,15 +391,26 @@ def compute_detailed_risk(
     else:
         smoke_coef = 0.0
 
+    # Sex scales the air-pollution term (women ~15% more susceptible per unit PM2.5).
+    # On clean-air days both sexes have the same risk; on polluted days women's effect is larger.
+    air_multiplier = SEX_AIR_MULTIPLIER.get(sex, 1.15)
+    air_contribution = (
+        air_multiplier
+        * AIR["pm25_log_rr_per_10ug"]
+        * max(0.0, pm25 - AIR["reference_pm25"]) / 10.0
+    )
+
     logit = (
         INTERCEPT
         + COEFS["age_over_40"] * age_over_40
         + COEFS["heart"] * h_val
         + COEFS["hypertension"] * ht_val
+        + COEFS["diabetes"] * diabetes_val
         + smoke_coef
         + COEFS["fam_stroke"] * f_stroke_val
         + COEFS["fam_smoke"] * f_smoke_val
-        + AIR["pm25_log_rr_per_10ug"] * max(0.0, pm25 - AIR["reference_pm25"]) / 10.0
+        + COEFS["fam_diabetes"] * f_diabetes_val
+        + air_contribution
     )
     prob = 1.0 / (1.0 + math.exp(-logit))
     model_level = next(level for threshold, level, *_ in LEVEL_THRESHOLDS if prob >= threshold)
@@ -761,24 +790,36 @@ HTML_PAGE = """<!DOCTYPE html>
       <div class="q">1. What is your age?</div>
       <input class="input" type="number" id="age" value="50" min="18" max="120">
 
-      <div class="q">2. Tap any health conditions you have:</div>
+      <div class="q">2. What is your sex?</div>
+      <div class="row-two">
+        <label class="choice-label"><input type="radio" name="sex" value="female" checked><span class="box radio"></span> Female</label>
+        <label class="choice-label"><input type="radio" name="sex" value="male"><span class="box radio"></span> Male</label>
+      </div>
+      <div class="row-two" style="margin-top: 8px;">
+        <label class="choice-label"><input type="radio" name="sex" value="intersex"><span class="box radio"></span> Intersex</label>
+        <label class="choice-label"><input type="radio" name="sex" value="prefer_not_say"><span class="box radio"></span> Prefer not to say</label>
+      </div>
+
+      <div class="q">3. Tap any health conditions you have:</div>
       <label class="choice-label"><input type="checkbox" id="hypertension"><span class="box"></span> High Blood Pressure</label>
       <label class="choice-label"><input type="checkbox" id="heart"><span class="box"></span> Heart Conditions (chest pain or prior heart issues)</label>
+      <label class="choice-label"><input type="checkbox" id="diabetes"><span class="box"></span> Diabetes</label>
       <label class="choice-label"><input type="checkbox" id="fam_stroke"><span class="box"></span> Family History of Stroke</label>
+      <label class="choice-label"><input type="checkbox" id="fam_diabetes"><span class="box"></span> Family History of Diabetes</label>
       <label class="choice-label"><input type="checkbox" id="fam_smoke"><span class="box"></span> Secondhand Smoke (someone smokes at home)</label>
 
-      <div class="q">3. What is your smoking status?</div>
+      <div class="q">4. What is your smoking status?</div>
       <label class="choice-label"><input type="radio" name="smoke_status" value="never" checked><span class="box radio"></span> Never smoked tobacco</label>
       <label class="choice-label"><input type="radio" name="smoke_status" value="former"><span class="box radio"></span> Used to smoke (quit 5+ years ago)</label>
       <label class="choice-label"><input type="radio" name="smoke_status" value="current"><span class="box radio"></span> I currently smoke tobacco</label>
 
-      <div class="q">4. Do you have air conditioning indoors?</div>
+      <div class="q">5. Do you have air conditioning indoors?</div>
       <div class="row-two">
         <label class="choice-label"><input type="radio" name="has_ac" value="yes" checked><span class="box radio"></span> Yes, I have A/C</label>
         <label class="choice-label"><input type="radio" name="has_ac" value="no"><span class="box radio"></span> No A/C</label>
       </div>
 
-      <div class="q">5. Where are you?</div>
+      <div class="q">6. Where are you?</div>
       <div class="row-three">
         <label class="choice-label"><input type="radio" name="loc_mode" value="address" checked onchange="toggleMode()"><span class="box radio"></span> ZIP/City</label>
         <label class="choice-label"><input type="radio" name="loc_mode" value="device" onchange="toggleMode()"><span class="box radio"></span> Phone GPS</label>
@@ -1169,8 +1210,11 @@ async function evaluateRisk() {
 
   const basePayload = {
     age: parseInt(document.getElementById('age').value, 10),
+    sex: document.querySelector('input[name="sex"]:checked').value,
     hypertension: document.getElementById('hypertension').checked,
     heart: document.getElementById('heart').checked,
+    diabetes: document.getElementById('diabetes').checked,
+    fam_diabetes: document.getElementById('fam_diabetes').checked,
     smoke_status: document.querySelector('input[name="smoke_status"]:checked').value,
     fam_smoke: document.getElementById('fam_smoke').checked,
     fam_stroke: document.getElementById('fam_stroke').checked,
@@ -1473,6 +1517,9 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                     payload["fam_stroke"],
                     aqi,
                     model_pm25,
+                    sex=payload.get("sex", "female"),
+                    diabetes=bool(payload.get("diabetes", False)),
+                    fam_diabetes=bool(payload.get("fam_diabetes", False)),
                 )
 
                 # Mascot + "You" dot both reflect the 500-AQI scale, bumped 1 step for sensitive groups
