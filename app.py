@@ -589,6 +589,21 @@ HTML_PAGE = """<!DOCTYPE html>
       color: var(--ink); font-size: 14px; line-height: 1.5;
     }
     .unavailable-title { font-size: 16px; font-weight: 800; margin-bottom: 6px; }
+    .unavailable-box ol { padding-left: 20px; margin: 8px 0; }
+    .unavailable-box li { margin: 4px 0; }
+    .geo-recover-actions {
+      display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap;
+    }
+    .geo-recover-btn {
+      flex: 1 1 auto; min-width: 140px;
+      font-family: inherit; font-size: 14px; font-weight: 700;
+      padding: 10px 14px; border-radius: 999px;
+      border: 1.5px solid var(--ink); background: #fff; color: var(--ink);
+      cursor: pointer; transition: background 0.15s;
+    }
+    .geo-recover-btn:hover { background: #f6f6f4; }
+    .geo-recover-btn.primary { background: var(--ink); color: #fff; }
+    .geo-recover-btn.primary:hover { background: #2a2a2a; }
 
     /* ---------- results ---------- */
     #result { display: none; }
@@ -1210,6 +1225,12 @@ function toggleMode() {
   const mode = document.querySelector('input[name="loc_mode"]:checked').value;
   document.getElementById('address-box').style.display = mode === 'address' ? 'block' : 'none';
   document.getElementById('manual-aqi-box').style.display = mode === 'manual' ? 'block' : 'none';
+  // When the user picks Phone GPS, fire a prefetch so Safari's permission prompt
+  // appears while they're still thinking about the submit button, not after they
+  // tap it. The result goes into cachedPosition and is reused at submit time.
+  if (mode === 'device') {
+    prefetchLocation();
+  }
 }
 
 function closeSafetyModal() {
@@ -1291,14 +1312,20 @@ async function refreshResult() {
   btn.disabled = true;
   try {
     // For GPS mode, grab fresh coordinates so a user walking around gets a fresh sensor fix.
+    // Uses the same Safari-friendly options (low accuracy, 20s timeout, 2-min cache) as the
+    // initial submit. Silent failure keeps the cached coords so refresh still works offline.
     if (lastPayload.lat != null && lastPayload.lon != null
         && lastPayload.manual_aqi == null && lastPayload.query == null) {
       try {
-        const pos = await new Promise((resolve, reject) => {
-          navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 7000 });
+        const pos = await requestPosition({
+          enableHighAccuracy: false,
+          timeout: 20000,
+          maximumAge: POSITION_CACHE_MS,
         });
         lastPayload.lat = pos.coords.latitude;
         lastPayload.lon = pos.coords.longitude;
+        cachedPosition = pos;
+        cachedPositionTs = Date.now();
       } catch (e) {
         // keep the cached coords if the user denies or it times out
       }
@@ -1463,9 +1490,7 @@ async function evaluateRisk() {
       payload.query = q;
     } else if (mode === 'device') {
       status.textContent = 'Getting phone GPS coordinates...';
-      const pos = await new Promise((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 10000 });
-      });
+      const pos = await getGeolocationWithFallback();
       payload.lat = pos.coords.latitude;
       payload.lon = pos.coords.longitude;
     } else if (mode === 'manual') {
@@ -1494,10 +1519,196 @@ async function evaluateRisk() {
     status.textContent = '';
     displayResults(data);
   } catch (err) {
-    status.textContent = 'Notice: ' + err.message;
+    // Geolocation errors get a custom recovery UI with a jump-to-ZIP action.
+    if (err && err.isGeolocationError) {
+      status.innerHTML = buildGeoErrorHTML(err);
+    } else {
+      status.textContent = 'Notice: ' + err.message;
+    }
   } finally {
     btn.disabled = false;
   }
+}
+
+// ---------- Geolocation helpers ----------
+// Safari (both iOS and macOS) is the strictest major browser for geolocation.
+// Specific Safari quirks we handle:
+//   - High-accuracy requests often hang indefinitely → always default to LOW accuracy
+//     (wifi/IP triangulation), which is plenty for a neighborhood air-quality lookup.
+//   - Safari's permission prompt can take 3-5 seconds to appear on the first request,
+//     and the timer runs through it → use a generous 20-second timeout.
+//   - Short timeouts (<10s) cause the request to abort while the user is still
+//     reading the permission dialog, producing a misleading "permission denied" state.
+//   - Safari respects maximumAge aggressively → we prefetch on radio-click so the
+//     submit-time call returns instantly from cache.
+//   - Permissions API (navigator.permissions.query) is supported on Safari 16+,
+//     so we query it first to detect denied state before firing the real call.
+
+let cachedPosition = null;   // last successful fix, used so submit never waits.
+let cachedPositionTs = 0;    // when cachedPosition was recorded (epoch ms).
+const POSITION_CACHE_MS = 2 * 60 * 1000;  // 2-minute reuse window
+
+function isSafari() {
+  const ua = navigator.userAgent;
+  return /^((?!chrome|android|crios|fxios|edg).)*safari/i.test(ua);
+}
+
+function isIOS() {
+  return /iPad|iPhone|iPod/.test(navigator.userAgent)
+      || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+// Call getCurrentPosition with Safari-friendly options.
+// Returns a promise that resolves to a GeolocationPosition.
+function requestPosition(opts) {
+  return new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(resolve, reject, opts);
+  });
+}
+
+// Prefetch handler fired the moment the user taps the "Phone GPS" radio.
+// The permission prompt (if any) appears while they're still reading the
+// submit button, not after they've clicked it. On success, the position
+// is cached so submit returns instantly from the cache.
+async function prefetchLocation() {
+  if (!navigator.geolocation) return;
+  if (!window.isSecureContext && location.hostname !== 'localhost') return;
+
+  // If Permissions API says denied, skip the probe (we don't want to spam prompts).
+  if (navigator.permissions && navigator.permissions.query) {
+    try {
+      const perm = await navigator.permissions.query({ name: 'geolocation' });
+      if (perm.state === 'denied') return;
+    } catch (_) {
+      // Permissions API not supported for 'geolocation' in this Safari; fall through.
+    }
+  }
+
+  try {
+    // Low accuracy, long timeout, allow a cached result up to 2 min old.
+    const pos = await requestPosition({
+      enableHighAccuracy: false,
+      timeout: 20000,
+      maximumAge: POSITION_CACHE_MS,
+    });
+    cachedPosition = pos;
+    cachedPositionTs = Date.now();
+  } catch (_) {
+    // Prefetch is best-effort. If it fails, the submit-time call will try again
+    // and surface the real error with the recovery UI.
+  }
+}
+
+// Called at submit time. Returns a position or throws a tagged
+// isGeolocationError=true, code=... error for the recovery UI.
+async function getGeolocationWithFallback() {
+  if (!navigator.geolocation) {
+    const e = new Error("This browser doesn't expose location services.");
+    e.isGeolocationError = true;
+    e.code = -1;
+    throw e;
+  }
+  if (!window.isSecureContext && location.hostname !== 'localhost') {
+    const e = new Error("Location requires a secure (HTTPS) connection.");
+    e.isGeolocationError = true;
+    e.code = -2;
+    throw e;
+  }
+
+  // Serve from the prefetch cache instantly when fresh.
+  if (cachedPosition && (Date.now() - cachedPositionTs) < POSITION_CACHE_MS) {
+    return cachedPosition;
+  }
+
+  // If Permissions API tells us the user has already denied, don't wait for
+  // getCurrentPosition's timeout — fail fast with the recovery UI.
+  if (navigator.permissions && navigator.permissions.query) {
+    try {
+      const perm = await navigator.permissions.query({ name: 'geolocation' });
+      if (perm.state === 'denied') {
+        const e = new Error("Location permission is set to Deny for this site.");
+        e.isGeolocationError = true;
+        e.code = 1;
+        throw e;
+      }
+    } catch (permErr) {
+      if (permErr.isGeolocationError) throw permErr;
+      // Query failed → fall through and try getCurrentPosition anyway.
+    }
+  }
+
+  // Low accuracy only. Safari's high-accuracy mode hangs; low-accuracy is the
+  // only reliable path and is plenty precise for neighborhood AQI.
+  try {
+    const pos = await requestPosition({
+      enableHighAccuracy: false,
+      timeout: 20000,
+      maximumAge: POSITION_CACHE_MS,
+    });
+    cachedPosition = pos;
+    cachedPositionTs = Date.now();
+    return pos;
+  } catch (err) {
+    const e = new Error(err.message || "Could not get your location.");
+    e.isGeolocationError = true;
+    e.code = err.code || 2;
+    throw e;
+  }
+}
+
+function buildGeoErrorHTML(err) {
+  let title, body;
+  if (err.code === 1) {  // PERMISSION_DENIED
+    title = "Location access is blocked";
+    if (isIOS()) {
+      body = `
+        <p>To use GPS on iPhone Safari:</p>
+        <ol>
+          <li>Open <b>Settings → Privacy & Security → Location Services</b> and make sure it's on.</li>
+          <li>Scroll to <b>Safari Websites</b> and set it to <b>Ask</b> or <b>Allow</b>.</li>
+          <li>Come back here and tap <i>Try again</i>.</li>
+        </ol>`;
+    } else if (isSafari()) {
+      body = `
+        <p>To use GPS on Safari for Mac:</p>
+        <ol>
+          <li>Open <b>Safari → Settings → Websites → Location</b>.</li>
+          <li>Find this site and set it to <b>Ask</b> or <b>Allow</b>.</li>
+          <li>Reload the page and tap <i>Try again</i>.</li>
+        </ol>`;
+    } else {
+      body = `
+        <p>Your browser blocked location access. Open the site permissions in the address bar and allow location, then tap <i>Try again</i>. Or switch to ZIP code entry — you don't have to start over.</p>`;
+    }
+  } else if (err.code === -2) {
+    title = "Location needs HTTPS";
+    body = `<p>Your browser only allows GPS on secure (HTTPS) connections. Switch to the ZIP code option below, or open the HTTPS version of this site.</p>`;
+  } else if (err.code === -1) {
+    title = "This browser doesn't support GPS";
+    body = `<p>Your browser doesn't expose location services. Try switching to ZIP code — no need to redo the form.</p>`;
+  } else if (err.code === 3) {  // TIMEOUT
+    title = "Location is taking too long";
+    body = `<p>We couldn't get a GPS fix in time. This can happen indoors or with weak signal. Tap <i>Try again</i>, or switch to ZIP code entry.</p>`;
+  } else {  // POSITION_UNAVAILABLE
+    title = "Couldn't determine your location";
+    body = `<p>Your device couldn't figure out where it is right now. Tap <i>Try again</i>, or switch to ZIP code entry.</p>`;
+  }
+  return `
+    <div class="unavailable-box" role="alert">
+      <div class="unavailable-title">📍 ${title}</div>
+      ${body}
+      <div class="geo-recover-actions">
+        <button class="geo-recover-btn primary" onclick="evaluateRisk()" aria-label="Try getting location again">Try again</button>
+        <button class="geo-recover-btn" onclick="switchToZipMode()" aria-label="Switch to ZIP code entry">Use ZIP code instead</button>
+      </div>
+    </div>`;
+}
+
+function switchToZipMode() {
+  document.querySelector('input[name="loc_mode"][value="address"]').checked = true;
+  toggleMode();
+  document.getElementById('status').textContent = '';
+  document.getElementById('address_input').focus();
 }
 
 // ---------- Share card generation ----------
