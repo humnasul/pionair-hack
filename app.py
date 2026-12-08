@@ -589,15 +589,13 @@ HTML_PAGE = """<!DOCTYPE html>
       color: var(--ink); font-size: 14px; line-height: 1.5;
     }
     .unavailable-title { font-size: 16px; font-weight: 800; margin-bottom: 6px; }
-    /* Safari-only notice shown next to the disabled Phone GPS option */
-    .safari-gps-notice {
-      margin-top: 8px; padding: 10px 14px;
-      background: #fef9c3; border-left: 3px solid #eab308; border-radius: 8px;
-      font-size: 12.5px; line-height: 1.5; color: #4a3f00;
+    /* Small Safari-only notice at the bottom of the intake form */
+    #safari-notice {
+      display: none;
+      margin-top: 14px; padding: 10px 14px;
+      font-size: 12px; line-height: 1.5; color: var(--ink-soft);
+      background: #f6f6f4; border-radius: 10px;
     }
-    /* Disabled-radio styling for the Phone GPS row when Safari is detected */
-    .choice-label.disabled { opacity: 0.45; cursor: not-allowed; }
-    .choice-label.disabled input { pointer-events: none; }
 
     /* ---------- results ---------- */
     #result { display: none; }
@@ -956,6 +954,9 @@ HTML_PAGE = """<!DOCTYPE html>
       <button class="cta" id="submit-btn" onclick="evaluateRisk()"
               aria-label="Check my personalized air safety score">Check My Air Safety Score</button>
       <div id="status" role="status" aria-live="polite" aria-atomic="true"></div>
+      <div id="safari-notice" role="note">
+        Heads up — Phone GPS is unreliable on Safari. For best results with GPS, use Chrome, or enter a ZIP code / city name above.
+      </div>
     </div>
   </main>
 
@@ -1511,13 +1512,11 @@ async function evaluateRisk() {
   }
 }
 
-// ---------- Safari GPS block ----------
-// Safari (iOS + macOS) has multiple compatibility issues with the geolocation
-// API that we can't reliably work around from the page: cached denial states
-// that survive setting changes, user-gesture requirements that break across
-// awaits, OS-level Location Services toggles, and silent prompt suppression.
-// Rather than ship a broken GPS button to Safari users, detect the browser
-// and disable the Phone GPS option with a short note pointing them at ZIP.
+// ---------- Safari GPS notice ----------
+// Safari (iOS + macOS) frequently has geolocation trouble: cached denial states,
+// OS-level Location Services toggles, and silent prompt suppression. We don't
+// disable the Phone GPS option — some Safari users will succeed — but we show a
+// small notice at the bottom of the intake form so they know ZIP is more reliable.
 function isSafari() {
   const ua = navigator.userAgent;
   return /^((?!chrome|android|crios|fxios|edg).)*safari/i.test(ua);
@@ -1528,39 +1527,11 @@ function isIOS() {
       || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
-function blockGpsForSafari() {
+(function showSafariNoticeIfNeeded() {
   if (!isSafari() && !isIOS()) return;
-  const gpsRadio = document.querySelector('input[name="loc_mode"][value="device"]');
-  if (!gpsRadio) return;
-  gpsRadio.disabled = true;
-  const label = gpsRadio.closest('.choice-label');
-  if (label) {
-    label.classList.add('disabled');
-    label.title = 'Phone GPS is disabled on Safari — use ZIP code or city name instead.';
-  }
-  // Insert a short notice under the radio-row that explains why.
-  const container = document.querySelector('.row-three');
-  if (container && !document.getElementById('safari-gps-notice')) {
-    const notice = document.createElement('div');
-    notice.id = 'safari-gps-notice';
-    notice.className = 'safari-gps-notice';
-    notice.setAttribute('role', 'note');
-    notice.innerHTML = 'Phone GPS isn\'t supported on Safari right now — <b>use ZIP code or city name instead</b>. We recommend Chrome if you need GPS.';
-    container.insertAdjacentElement('afterend', notice);
-  }
-  // If the user somehow had it pre-selected, bounce them to ZIP mode.
-  if (gpsRadio.checked) {
-    document.querySelector('input[name="loc_mode"][value="address"]').checked = true;
-    toggleMode();
-  }
-}
-
-// Fire once on load.
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', blockGpsForSafari);
-} else {
-  blockGpsForSafari();
-}
+  const el = document.getElementById('safari-notice');
+  if (el) el.style.display = 'block';
+})();
 
 // ---------- Share card generation ----------
 function showToast(msg) {
