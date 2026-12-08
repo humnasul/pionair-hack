@@ -589,13 +589,15 @@ HTML_PAGE = """<!DOCTYPE html>
       color: var(--ink); font-size: 14px; line-height: 1.5;
     }
     .unavailable-title { font-size: 16px; font-weight: 800; margin-bottom: 6px; }
-    /* Small Safari-only notice at the bottom of the intake form */
-    #safari-notice {
-      display: none;
-      margin-top: 14px; padding: 10px 14px;
-      font-size: 12px; line-height: 1.5; color: var(--ink-soft);
-      background: #f6f6f4; border-radius: 10px;
+    /* Secondary (outline) button inside a modal — used for a two-button layout
+       where the user can confirm their choice or pick the safer alternative. */
+    .modal-secondary-btn {
+      width: 100%; padding: 14px; background: #fff; color: var(--ink);
+      border: 1.5px solid var(--ink); border-radius: 999px;
+      font-weight: 700; font-size: 15px; cursor: pointer; font-family: inherit;
+      margin-top: 10px;
     }
+    .modal-secondary-btn:hover { background: #f6f6f4; }
 
     /* ---------- results ---------- */
     #result { display: none; }
@@ -954,9 +956,6 @@ HTML_PAGE = """<!DOCTYPE html>
       <button class="cta" id="submit-btn" onclick="evaluateRisk()"
               aria-label="Check my personalized air safety score">Check My Air Safety Score</button>
       <div id="status" role="status" aria-live="polite" aria-atomic="true"></div>
-      <div id="safari-notice" role="note">
-        Heads up — Phone GPS is unreliable on Safari. For best results with GPS, use Chrome, or enter a ZIP code / city name above.
-      </div>
     </div>
   </main>
 
@@ -1142,6 +1141,22 @@ HTML_PAGE = """<!DOCTYPE html>
     <h2 class="modal-title" id="modal-title">Checking In On You</h2>
     <div class="modal-body" id="modal-body"></div>
     <div id="modal-action-area" role="group" aria-label="Modal actions"></div>
+  </div>
+</div>
+
+<!-- Safari GPS warning: fires when a Safari user selects Phone GPS -->
+<div class="modal-overlay" id="safari-gps-modal" role="dialog" aria-modal="true"
+     aria-labelledby="safari-gps-title" aria-describedby="safari-gps-body" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-icon" aria-hidden="true">📍</div>
+    <h2 class="modal-title" id="safari-gps-title">Phone GPS may not work on Safari</h2>
+    <div class="modal-body" id="safari-gps-body">
+      Safari often blocks or ignores location requests from this site even when the setting looks correct. For a reliable fix we recommend entering a <b>ZIP code or city name</b> instead, or switching to Chrome.
+    </div>
+    <div role="group" aria-label="Phone GPS choice">
+      <button class="modal-primary-btn" onclick="safariGpsChooseZip()" aria-label="Switch to ZIP or city name entry">Use ZIP code / city instead</button>
+      <button class="modal-secondary-btn" onclick="safariGpsContinueAnyway()" aria-label="Continue with Phone GPS on Safari anyway">Try Phone GPS anyway</button>
+    </div>
   </div>
 </div>
 
@@ -1512,11 +1527,11 @@ async function evaluateRisk() {
   }
 }
 
-// ---------- Safari GPS notice ----------
-// Safari (iOS + macOS) frequently has geolocation trouble: cached denial states,
-// OS-level Location Services toggles, and silent prompt suppression. We don't
-// disable the Phone GPS option — some Safari users will succeed — but we show a
-// small notice at the bottom of the intake form so they know ZIP is more reliable.
+// ---------- Safari GPS popup ----------
+// On Safari (iOS + macOS) geolocation is unreliable. When a Safari user taps the
+// "Phone GPS" radio, pop up a notice offering to switch to ZIP (recommended) or
+// continue with GPS. If they dismiss once with "Try anyway" the popup doesn't
+// bug them again on the same radio toggle — only on a fresh click.
 function isSafari() {
   const ua = navigator.userAgent;
   return /^((?!chrome|android|crios|fxios|edg).)*safari/i.test(ua);
@@ -1527,10 +1542,53 @@ function isIOS() {
       || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
-(function showSafariNoticeIfNeeded() {
+let safariGpsAcknowledged = false;  // persists for the session once user picks "Try anyway"
+
+function openSafariGpsModal() {
+  const m = document.getElementById('safari-gps-modal');
+  if (!m) return;
+  m.style.display = 'flex';
+  m.setAttribute('aria-hidden', 'false');
+}
+
+function closeSafariGpsModal() {
+  const m = document.getElementById('safari-gps-modal');
+  if (!m) return;
+  m.style.display = 'none';
+  m.setAttribute('aria-hidden', 'true');
+}
+
+function safariGpsChooseZip() {
+  // Flip the radio back to ZIP mode and reveal the ZIP input.
+  const zipRadio = document.querySelector('input[name="loc_mode"][value="address"]');
+  if (zipRadio) {
+    zipRadio.checked = true;
+    toggleMode();
+    const zipInput = document.getElementById('address_input');
+    if (zipInput) zipInput.focus();
+  }
+  closeSafariGpsModal();
+}
+
+function safariGpsContinueAnyway() {
+  safariGpsAcknowledged = true;   // don't re-prompt in this session
+  closeSafariGpsModal();
+}
+
+// Attach the Safari-only click handler to the Phone GPS radio's label.
+// We wire this up only when Safari/iOS is detected, so Chrome users see nothing.
+(function wireSafariGpsClickWarning() {
   if (!isSafari() && !isIOS()) return;
-  const el = document.getElementById('safari-notice');
-  if (el) el.style.display = 'block';
+  const gpsRadio = document.querySelector('input[name="loc_mode"][value="device"]');
+  if (!gpsRadio) return;
+  // 'change' fires when the user actually selects this radio — this is the event
+  // we care about, because it means they've committed to the choice. We don't use
+  // 'click' on the label because that can double-fire with the change event.
+  gpsRadio.addEventListener('change', () => {
+    if (!gpsRadio.checked) return;
+    if (safariGpsAcknowledged) return;
+    openSafariGpsModal();
+  });
 })();
 
 // ---------- Share card generation ----------
