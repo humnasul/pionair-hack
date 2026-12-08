@@ -932,7 +932,7 @@ HTML_PAGE = """<!DOCTYPE html>
   <main id="intro" aria-labelledby="intro-title">
     <div class="intro-pad">
       <div class="intro-mascot-wrap">
-        <img src="/favicon.png" alt="PionAir mascot waving hello">
+        <img src="/mascot_l1.png" alt="PionAir mascot waving hello">
       </div>
       <h1 class="intro-title" id="intro-title">Meet PionAir</h1>
       <p class="intro-body">
@@ -1641,9 +1641,12 @@ function safariGpsContinueAnyway() {
 }
 
 // Attach the Safari-only click handler to the Phone GPS radio's label.
-// We wire this up only when Safari/iOS is detected, so Chrome users see nothing.
+// Fires on any Safari browser: desktop macOS Safari, iPhone Safari, and iPad
+// Safari. iOS Chrome and iOS Firefox are excluded by isSafari()'s regex
+// (their user-agent strings contain `crios` / `fxios`), so those users won't
+// see the popup even though they also run on WebKit.
 (function wireSafariGpsClickWarning() {
-  if (!isSafari() && !isIOS()) return;
+  if (!isSafari()) return;
   const gpsRadio = document.querySelector('input[name="loc_mode"][value="device"]');
   if (!gpsRadio) return;
   // 'change' fires when the user actually selects this radio — this is the event
