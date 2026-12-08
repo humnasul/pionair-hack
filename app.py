@@ -2389,6 +2389,11 @@ WALL_HTML_PAGE = """<!DOCTYPE html>
       const loc = (entry.location || '').replace(/[&<>"']/g, c => (
         { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
       ));
+      // Badge: "<aqi> AQI, Very safe" when AQI is present, otherwise just the label.
+      const aqi = entry.aqi;
+      const badgeText = (aqi != null && !isNaN(aqi))
+        ? `<span class="num">${aqi}</span> AQI, ${label}`
+        : label;
       return `
         <div class="wall-card" data-id="${entry.id}">
           <div class="wall-mascot">
@@ -2396,7 +2401,7 @@ WALL_HTML_PAGE = """<!DOCTYPE html>
           </div>
           <div class="wall-name">${name}</div>
           <div class="wall-loc">${loc}</div>
-          <div class="wall-badge"><span class="num">${band}</span> · ${label}</div>
+          <div class="wall-badge">${badgeText}</div>
         </div>`;
     }
 
