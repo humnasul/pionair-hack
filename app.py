@@ -53,7 +53,7 @@ WALL_EVENT_NAME = os.getenv("WALL_EVENT_NAME", "PIT Pop-Up")
 # File on disk used to snapshot wall submissions so they survive a surprise restart.
 WALL_SNAPSHOT_PATH = os.getenv("WALL_SNAPSHOT_PATH", "wall_submissions.json")
 # One submission per IP per this many seconds, to prevent flooding from one phone.
-WALL_RATE_LIMIT_SECONDS = 60
+WALL_RATE_LIMIT_SECONDS = 15
 # Hard cap on how many entries the wall holds in memory at once. Older ones are
 # evicted when a new submission would push past this limit.
 WALL_MAX_ENTRIES = 500
