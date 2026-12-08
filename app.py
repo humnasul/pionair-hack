@@ -597,31 +597,30 @@ HTML_PAGE = """<!DOCTYPE html>
     .loc { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     #res-location { word-break: break-word; }
     .loc-time { font-size: 12px; color: var(--ink-soft); margin-top: 2px; }
-    .menu-btn {
+
+    /* Right-side action cluster: refresh + edit live side-by-side at matching size */
+    .header-actions {
+      display: flex; align-items: center; gap: 8px; flex-shrink: 0;
+    }
+    .menu-btn, .refresh-btn {
       background: none; border: none; cursor: pointer;
-      width: 36px; height: 36px; display: flex; align-items: center; justify-content: center;
+      width: 44px; height: 44px; display: flex; align-items: center; justify-content: center;
       padding: 0; border-radius: 50%;
       transition: background 0.15s;
       flex-shrink: 0;
     }
-    @media (max-width: 480px) {
-      .top-header { gap: 12px; padding-right: 16px; }
-      .menu-btn { margin-left: 4px; }
+    .menu-btn:hover, .refresh-btn:hover { background: #f0efea; }
+    .menu-btn:disabled, .refresh-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .menu-btn svg, .refresh-btn svg {
+      width: 24px; height: 24px; stroke: var(--ink); fill: none;
+      stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round;
     }
-    .menu-btn:hover { background: #f0efea; }
-    .menu-btn svg { width: 22px; height: 22px; stroke: var(--ink); fill: none; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
-
-    .refresh-btn {
-      background: none; border: none; padding: 0;
-      display: inline-flex; align-items: center; justify-content: center;
-      width: 24px; height: 24px; cursor: pointer; margin-left: 4px;
-      border-radius: 50%; transition: background 0.15s;
-    }
-    .refresh-btn:hover { background: #f0efea; }
-    .refresh-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-    .refresh-btn svg { width: 16px; height: 16px; stroke: var(--ink); fill: none; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
     .refresh-btn.spinning svg { animation: spin 0.9s linear infinite; }
     @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    @media (max-width: 480px) {
+      .top-header { gap: 12px; padding-right: 16px; }
+      .header-actions { gap: 6px; }
+    }
     .headline {
       padding: 18px 28px 0; font-size: 23px; font-weight: 800;
       line-height: 1.25; letter-spacing: -0.01em; text-align: center;
@@ -744,6 +743,13 @@ HTML_PAGE = """<!DOCTYPE html>
     }
     .share-btn:disabled { background: #94a3b8; cursor: not-allowed; }
     .share-btn svg { width: 18px; height: 18px; }
+    /* Visually hidden text that remains accessible to screen readers */
+    .visually-hidden {
+      position: absolute !important; width: 1px; height: 1px;
+      padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0);
+      white-space: nowrap; border: 0;
+    }
+
     .share-toast {
       position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%);
       background: #0f0f10; color: #fff; padding: 12px 20px;
@@ -878,164 +884,179 @@ HTML_PAGE = """<!DOCTYPE html>
 <div class="wrap">
 
   <!-- INTAKE VIEW -->
-  <div id="intake">
+  <main id="intake" aria-labelledby="intake-title">
     <div class="intake-pad">
-      <div class="intake-title">PionAir Health Checker</div>
-      <div class="intake-sub">See how clean your neighborhood air is and get simple tips tailored to you.</div>
+      <h1 class="intake-title" id="intake-title">PionAir Health Checker</h1>
+      <p class="intake-sub">See how clean your neighborhood air is and get simple tips tailored to you.</p>
 
-      <div class="q">1. What is your age?</div>
-      <input class="input" type="number" id="age" value="50" min="18" max="120">
+      <div class="q" id="q-age">1. What is your age?</div>
+      <input class="input" type="number" id="age" value="50" min="18" max="120"
+             aria-labelledby="q-age" aria-describedby="age-hint">
+      <span id="age-hint" class="visually-hidden">Enter a number between 18 and 120.</span>
 
-      <div class="q">2. What is your sex?</div>
-      <div class="row-two">
-        <label class="choice-label"><input type="radio" name="sex" value="female" checked><span class="box radio"></span> Female</label>
-        <label class="choice-label"><input type="radio" name="sex" value="male"><span class="box radio"></span> Male</label>
+      <div class="q" id="q-sex">2. What is your sex?</div>
+      <div class="row-two" role="radiogroup" aria-labelledby="q-sex">
+        <label class="choice-label"><input type="radio" name="sex" value="female" checked><span class="box radio" aria-hidden="true"></span> Female</label>
+        <label class="choice-label"><input type="radio" name="sex" value="male"><span class="box radio" aria-hidden="true"></span> Male</label>
       </div>
-      <div class="row-two" style="margin-top: 8px;">
-        <label class="choice-label"><input type="radio" name="sex" value="intersex"><span class="box radio"></span> Intersex</label>
-        <label class="choice-label"><input type="radio" name="sex" value="prefer_not_say"><span class="box radio"></span> Prefer not to say</label>
-      </div>
-
-      <div class="q">3. Tap any health conditions you have:</div>
-      <label class="choice-label"><input type="checkbox" id="hypertension"><span class="box"></span> High Blood Pressure</label>
-      <label class="choice-label"><input type="checkbox" id="heart"><span class="box"></span> Heart Conditions (chest pain or prior heart issues)</label>
-      <label class="choice-label"><input type="checkbox" id="diabetes"><span class="box"></span> Diabetes</label>
-      <label class="choice-label"><input type="checkbox" id="fam_stroke"><span class="box"></span> Family History of Stroke</label>
-      <label class="choice-label"><input type="checkbox" id="fam_diabetes"><span class="box"></span> Family History of Diabetes</label>
-      <label class="choice-label"><input type="checkbox" id="fam_smoke"><span class="box"></span> Secondhand Smoke (someone smokes at home)</label>
-
-      <div class="q">4. What is your smoking status?</div>
-      <label class="choice-label"><input type="radio" name="smoke_status" value="never" checked><span class="box radio"></span> Never smoked tobacco</label>
-      <label class="choice-label"><input type="radio" name="smoke_status" value="former"><span class="box radio"></span> Used to smoke (quit 5+ years ago)</label>
-      <label class="choice-label"><input type="radio" name="smoke_status" value="current"><span class="box radio"></span> I currently smoke tobacco</label>
-
-      <div class="q">5. Do you have air conditioning indoors?</div>
-      <div class="row-two">
-        <label class="choice-label"><input type="radio" name="has_ac" value="yes" checked><span class="box radio"></span> Yes, I have A/C</label>
-        <label class="choice-label"><input type="radio" name="has_ac" value="no"><span class="box radio"></span> No A/C</label>
+      <div class="row-two" style="margin-top: 8px;" role="radiogroup" aria-labelledby="q-sex">
+        <label class="choice-label"><input type="radio" name="sex" value="intersex"><span class="box radio" aria-hidden="true"></span> Intersex</label>
+        <label class="choice-label"><input type="radio" name="sex" value="prefer_not_say"><span class="box radio" aria-hidden="true"></span> Prefer not to say</label>
       </div>
 
-      <div class="q">6. Where are you?</div>
-      <div class="row-three">
-        <label class="choice-label"><input type="radio" name="loc_mode" value="address" checked onchange="toggleMode()"><span class="box radio"></span> ZIP/City</label>
-        <label class="choice-label"><input type="radio" name="loc_mode" value="device" onchange="toggleMode()"><span class="box radio"></span> Phone GPS</label>
-        <label class="choice-label"><input type="radio" name="loc_mode" value="manual" onchange="toggleMode()"><span class="box radio"></span> Manual AQI</label>
+      <div class="q" id="q-conditions">3. Tap any health conditions you have:</div>
+      <div role="group" aria-labelledby="q-conditions">
+        <label class="choice-label"><input type="checkbox" id="hypertension"><span class="box" aria-hidden="true"></span> High Blood Pressure</label>
+        <label class="choice-label"><input type="checkbox" id="heart"><span class="box" aria-hidden="true"></span> Heart Conditions (chest pain or prior heart issues)</label>
+        <label class="choice-label"><input type="checkbox" id="diabetes"><span class="box" aria-hidden="true"></span> Diabetes</label>
+        <label class="choice-label"><input type="checkbox" id="fam_stroke"><span class="box" aria-hidden="true"></span> Family History of Stroke</label>
+        <label class="choice-label"><input type="checkbox" id="fam_diabetes"><span class="box" aria-hidden="true"></span> Family History of Diabetes</label>
+        <label class="choice-label"><input type="checkbox" id="fam_smoke"><span class="box" aria-hidden="true"></span> Secondhand Smoke (someone smokes at home)</label>
+      </div>
+
+      <div class="q" id="q-smoke">4. What is your smoking status?</div>
+      <div role="radiogroup" aria-labelledby="q-smoke">
+        <label class="choice-label"><input type="radio" name="smoke_status" value="never" checked><span class="box radio" aria-hidden="true"></span> Never smoked tobacco</label>
+        <label class="choice-label"><input type="radio" name="smoke_status" value="former"><span class="box radio" aria-hidden="true"></span> Used to smoke (quit 5+ years ago)</label>
+        <label class="choice-label"><input type="radio" name="smoke_status" value="current"><span class="box radio" aria-hidden="true"></span> I currently smoke tobacco</label>
+      </div>
+
+      <div class="q" id="q-ac">5. Do you have air conditioning indoors?</div>
+      <div class="row-two" role="radiogroup" aria-labelledby="q-ac">
+        <label class="choice-label"><input type="radio" name="has_ac" value="yes" checked><span class="box radio" aria-hidden="true"></span> Yes, I have A/C</label>
+        <label class="choice-label"><input type="radio" name="has_ac" value="no"><span class="box radio" aria-hidden="true"></span> No A/C</label>
+      </div>
+
+      <div class="q" id="q-loc">6. Where are you?</div>
+      <div class="row-three" role="radiogroup" aria-labelledby="q-loc">
+        <label class="choice-label"><input type="radio" name="loc_mode" value="address" checked onchange="toggleMode()"><span class="box radio" aria-hidden="true"></span> ZIP/City</label>
+        <label class="choice-label"><input type="radio" name="loc_mode" value="device" onchange="toggleMode()"><span class="box radio" aria-hidden="true"></span> Phone GPS</label>
+        <label class="choice-label"><input type="radio" name="loc_mode" value="manual" onchange="toggleMode()"><span class="box radio" aria-hidden="true"></span> Manual AQI</label>
       </div>
       <div id="address-box" style="margin-top: 10px;">
-        <input class="input" type="text" id="address_input" placeholder="e.g. 10044 or Roosevelt Island, NY" value="10044">
+        <input class="input" type="text" id="address_input"
+               placeholder="e.g. 10044 or Roosevelt Island, NY" value="10044"
+               aria-label="ZIP code or city for the air quality check">
       </div>
       <div id="manual-aqi-box" style="margin-top: 10px; display: none;">
-        <input class="input" type="number" id="manual_aqi_input" placeholder="Type AQI (0-500)" value="200" min="0" max="500">
+        <input class="input" type="number" id="manual_aqi_input"
+               placeholder="Type AQI (0-500)" value="200" min="0" max="500"
+               aria-label="Manual Air Quality Index value between 0 and 500">
       </div>
 
-      <button class="cta" id="submit-btn" onclick="evaluateRisk()">Check My Air Safety Score</button>
-      <div id="status"></div>
+      <button class="cta" id="submit-btn" onclick="evaluateRisk()"
+              aria-label="Check my personalized air safety score">Check My Air Safety Score</button>
+      <div id="status" role="status" aria-live="polite" aria-atomic="true"></div>
     </div>
-  </div>
+  </main>
 
   <!-- RESULTS VIEW -->
-  <div id="result">
+  <main id="result" aria-label="Your personalized air quality results" aria-hidden="true">
     <div class="top-header">
       <div>
-        <div class="loc">
-          <span id="res-location">--</span>
-          <button class="refresh-btn" id="refresh-btn" onclick="refreshResult()" title="Refresh air data">
-            <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
-          </button>
+        <div class="loc" role="heading" aria-level="2">
+          <span id="res-location" aria-label="Location">--</span>
         </div>
-        <div class="loc-time"><span id="res-updated"></span><span id="res-sep" style="display:none;"> · </span><span id="res-station"></span></div>
+        <div class="loc-time">
+          <span id="res-updated" aria-label="Last updated"></span><span id="res-sep" style="display:none;" aria-hidden="true"> · </span><span id="res-station" aria-label="Sensor source"></span>
+        </div>
       </div>
-      <button class="menu-btn" onclick="goBack()" title="Edit your answers">
-        <svg viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-      </button>
+      <nav class="header-actions" aria-label="Results actions">
+        <button class="refresh-btn" id="refresh-btn" onclick="refreshResult()" title="Refresh air data" aria-label="Refresh air data from sensors">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
+        </button>
+        <button class="menu-btn" onclick="goBack()" title="Edit your answers" aria-label="Edit your answers and start over">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+        </button>
+      </nav>
     </div>
 
-    <div class="headline" id="res-headline">--</div>
+    <div class="headline" id="res-headline" role="status" aria-live="polite" aria-atomic="true">--</div>
 
     <div class="mascot-wrap">
-      <img id="mascot" src="/mascot_l4.png" alt="PionAir mascot">
+      <img id="mascot" src="/mascot_l4.png" alt="PionAir mascot showing your current air exposure level">
     </div>
 
-    <div class="metrics">
-      <div class="metric aqi highlight" id="aqi-metric">
+    <div class="metrics" role="list" aria-label="Current air quality readings">
+      <div class="metric aqi highlight" id="aqi-metric" role="listitem" aria-labelledby="aqi-label aqi-num">
         <div class="metric-label-row">
-          <div class="metric-label">AQI</div>
-          <button type="button" class="info-dot" data-info="aqi" aria-label="More info about AQI">i</button>
+          <div class="metric-label" id="aqi-label">AQI</div>
+          <button type="button" class="info-dot" data-info="aqi" aria-label="More information about the Air Quality Index">i</button>
         </div>
         <div class="metric-value" id="aqi-num" style="color:#10b981;">--</div>
         <div class="metric-desc" id="aqi-desc">--</div>
       </div>
-      <div class="metric">
+      <div class="metric" role="listitem" aria-labelledby="pm25-label pm25-num">
         <div class="metric-label-row">
-          <div class="metric-label">PM2.5</div>
-          <button type="button" class="info-dot" data-info="pm25" aria-label="More info about PM2.5">i</button>
+          <div class="metric-label" id="pm25-label">PM2.5</div>
+          <button type="button" class="info-dot" data-info="pm25" aria-label="More information about PM2.5 fine particle pollution">i</button>
         </div>
         <div class="metric-value" id="pm25-num" style="color:#6366f1;">--</div>
-        <div class="metric-unit">µg/m³</div>
+        <div class="metric-unit" aria-hidden="true">µg/m³</div>
         <div class="metric-desc" id="pm25-src"></div>
       </div>
-      <div class="metric">
-        <div class="metric-label">Ozone (O₃)</div>
-        <div class="metric-value" id="o3-num" style="color:#0d9488;">--</div>
-        <div class="metric-unit">µg/m³</div>
+      <div class="metric" role="listitem" aria-labelledby="o3-label o3-num">
+        <div class="metric-label" id="o3-label">Ozone (O₃)</div>
+        <div class="metric-value" id="o3-num" style="color:#0d9488;" aria-label="Ozone value in micrograms per cubic meter">--</div>
+        <div class="metric-unit" aria-hidden="true">µg/m³</div>
       </div>
-      <div class="metric">
-        <div class="metric-label">NO₂</div>
-        <div class="metric-value" id="no2-num" style="color:#0ea5e9;">--</div>
-        <div class="metric-unit">µg/m³</div>
+      <div class="metric" role="listitem" aria-labelledby="no2-label no2-num">
+        <div class="metric-label" id="no2-label">NO₂</div>
+        <div class="metric-value" id="no2-num" style="color:#0ea5e9;" aria-label="Nitrogen dioxide value in micrograms per cubic meter">--</div>
+        <div class="metric-unit" aria-hidden="true">µg/m³</div>
       </div>
     </div>
 
-    <div class="card">
-      <div class="card-title">Air quality index tolerance level <button type="button" class="info-dot" data-info="tolerance" aria-label="More info about tolerance level">i</button></div>
-      <div class="scale-row">
+    <section class="card" aria-labelledby="tolerance-card-title">
+      <div class="card-title" id="tolerance-card-title">Air quality index tolerance level <button type="button" class="info-dot" data-info="tolerance" aria-label="More information about your personalized tolerance level">i</button></div>
+      <div class="scale-row" role="img" id="tolerance-scale" aria-label="Personal tolerance scale from 1 safe to 8 harmful">
         <div class="markers">
-          <span id="mark-you" style="left: 43.75%;">You</span>
+          <span id="mark-you" style="left: 43.75%;" aria-label="Your current position on the scale">You</span>
         </div>
-        <div class="scale">
+        <div class="scale" aria-hidden="true">
           <div class="s1">1</div><div class="s2">2</div><div class="s3">3</div><div class="s4">4</div>
           <div class="s5">5</div><div class="s6">6</div><div class="s7">7</div><div class="s8">8</div>
         </div>
       </div>
-      <div class="scale-ends"><span>Safe</span><span>Harmful</span></div>
+      <div class="scale-ends" aria-hidden="true"><span>Safe</span><span>Harmful</span></div>
       <div class="scale-help">
         <b>How to interpret your AQI Tolerance Level</b>
-        <span id="scale-help-text">--</span>
+        <span id="scale-help-text" aria-live="polite">--</span>
       </div>
-    </div>
+    </section>
 
-    <div class="inline-note" id="sensitive-note" style="display:none;">You are in a group the EPA lists as sensitive to particle pollution (age 65 or older, or heart disease), so your alert level is one step higher when the AQI is 101 or above.</div>
-    <div class="inline-note" id="aqi-estimated-note" style="display:none;">No live sensor found nearby — this score uses the typical level for your neighborhood, not today's air.</div>
-    <div class="inline-note" id="sensor-fallback-note" style="display:none;">📍 <span id="sensor-fallback-text"></span></div>
+    <div class="inline-note" id="sensitive-note" role="note" style="display:none;">You are in a group the EPA lists as sensitive to particle pollution (age 65 or older, or heart disease), so your alert level is one step higher when the AQI is 101 or above.</div>
+    <div class="inline-note" id="aqi-estimated-note" role="note" style="display:none;">No live sensor found nearby — this score uses the typical level for your neighborhood, not today's air.</div>
+    <div class="inline-note" id="sensor-fallback-note" role="note" style="display:none;"><span aria-hidden="true">📍 </span><span id="sensor-fallback-text"></span></div>
 
-    <div class="nyc-card" id="nyc-card" style="display:none;">
-      <h4>🏙️ Your neighborhood, long term</h4>
+    <section class="nyc-card" id="nyc-card" style="display:none;" aria-labelledby="nyc-card-title">
+      <h4 id="nyc-card-title"><span aria-hidden="true">🏙️ </span>Your neighborhood, long term</h4>
       <p id="nyc-pm">--</p>
       <p id="nyc-cv">--</p>
       <div class="caveat">Neighborhood PM2.5 is a yearly average from the NYC Health Department's air quality data (NYC Open Data, "Air Quality"). These long-term background figures do not change your score.</div>
-    </div>
+    </section>
 
-    <div class="share-row">
-      <div class="share-heading">Share your air check</div>
+    <section class="share-row" aria-labelledby="share-heading">
+      <div class="share-heading" id="share-heading">Share your air check</div>
       <div class="share-sub">Send your personalized air quality card to friends or family over Messages, email, or anywhere else.</div>
-      <button class="share-btn" id="share-btn" onclick="shareResult()">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <button class="share-btn" id="share-btn" onclick="shareResult()" aria-label="Share your personalized air quality card">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
           <path d="M4 12v8a2 2 0 002 2h12a2 2 0 002-2v-8"/>
           <polyline points="16 6 12 2 8 6"/>
           <line x1="12" y1="2" x2="12" y2="15"/>
         </svg>
         <span id="share-btn-label">Share my result</span>
       </button>
-    </div>
+    </section>
 
-    <div class="sources">
+    <footer class="sources" aria-label="Data sources">
       Sources: AQI and PM2.5 come from the nearest PurpleAir sensor as a rolling 10-minute average and drive your score. Ozone and NO₂ are modeled estimates from OpenWeatherMap, shown for context only, and show N/A when unavailable.
-    </div>
-  </div>
+    </footer>
+  </main>
 </div>
 
 <!-- Hidden share card used by html2canvas to generate the PNG -->
-<div id="share-card">
+<div id="share-card" aria-hidden="true">
   <div class="sc-top">
     <div class="sc-loc-wrap">
       <div class="sc-loc-label">Air check · for you</div>
@@ -1095,21 +1116,22 @@ HTML_PAGE = """<!DOCTYPE html>
 </div>
 
 <!-- Toast for share status -->
-<div class="share-toast" id="share-toast">Copied to clipboard</div>
+<div class="share-toast" id="share-toast" role="status" aria-live="polite" aria-atomic="true">Copied to clipboard</div>
 
 <!-- Info popover (shared across all "i" icons) -->
-<div id="info-pop" role="dialog" aria-live="polite"></div>
+<div id="info-pop" role="tooltip" aria-live="polite"></div>
 
 <!-- html2canvas for generating the share-card PNG -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 
 <!-- Care circle modal -->
-<div class="modal-overlay" id="safety-modal">
+<div class="modal-overlay" id="safety-modal" role="dialog" aria-modal="true"
+     aria-labelledby="modal-title" aria-describedby="modal-body" aria-hidden="true">
   <div class="modal-dialog">
-    <div class="modal-icon" id="modal-icon">💙</div>
-    <div class="modal-title" id="modal-title">Checking In On You</div>
+    <div class="modal-icon" id="modal-icon" aria-hidden="true">💙</div>
+    <h2 class="modal-title" id="modal-title">Checking In On You</h2>
     <div class="modal-body" id="modal-body"></div>
-    <div id="modal-action-area"></div>
+    <div id="modal-action-area" role="group" aria-label="Modal actions"></div>
   </div>
 </div>
 
@@ -1191,7 +1213,9 @@ function toggleMode() {
 }
 
 function closeSafetyModal() {
-  document.getElementById('safety-modal').style.display = 'none';
+  const modal = document.getElementById('safety-modal');
+  modal.style.display = 'none';
+  modal.setAttribute('aria-hidden', 'true');
 }
 
 function checkTimeOutside(minutes) {
@@ -1214,7 +1238,7 @@ function checkTimeOutside(minutes) {
     titleEl.textContent = 'Safe & Sound Inside';
     bodyEl.textContent = "The weather isn't ideal outside. We're glad you stayed inside today!";
   }
-  actionArea.innerHTML = '<button class="modal-primary-btn" onclick="closeSafetyModal()">Got It, Thanks!</button>';
+  actionArea.innerHTML = '<button class="modal-primary-btn" onclick="closeSafetyModal()" aria-label="Close this check-in message">Got It, Thanks!</button>';
 }
 
 function handleHighRiskAlert(hasAC, aqi) {
@@ -1230,27 +1254,34 @@ function handleHighRiskAlert(hasAC, aqi) {
     titleEl.textContent = 'Quick Outdoor Check-In';
     bodyEl.textContent = "How long did you spend outside?";
     actionArea.innerHTML = `
-      <div class="duration-options">
-        <button class="duration-btn" onclick="checkTimeOutside(15)">Under 30 mins</button>
-        <button class="duration-btn" onclick="checkTimeOutside(45)">30 – 60 mins</button>
-        <button class="duration-btn" onclick="checkTimeOutside(90)">1 – 2 hours</button>
-        <button class="duration-btn" onclick="checkTimeOutside(150)">Over 2 hours</button>
+      <div class="duration-options" role="group" aria-label="How long were you outside today">
+        <button class="duration-btn" onclick="checkTimeOutside(15)" aria-label="I was outside under 30 minutes">Under 30 mins</button>
+        <button class="duration-btn" onclick="checkTimeOutside(45)" aria-label="I was outside 30 to 60 minutes">30 – 60 mins</button>
+        <button class="duration-btn" onclick="checkTimeOutside(90)" aria-label="I was outside 1 to 2 hours">1 – 2 hours</button>
+        <button class="duration-btn" onclick="checkTimeOutside(150)" aria-label="I was outside over 2 hours">Over 2 hours</button>
       </div>
     `;
   } else {
     iconEl.textContent = '🕊️';
     titleEl.textContent = 'Safety Check-In';
     bodyEl.textContent = "Take it easy today — you may be at risk of exposure to unhealthy air.";
-    actionArea.innerHTML = '<button class="modal-primary-btn" onclick="closeSafetyModal()">I Understand</button>';
+    actionArea.innerHTML = '<button class="modal-primary-btn" onclick="closeSafetyModal()" aria-label="Acknowledge the safety message">I Understand</button>';
   }
   modal.style.display = 'flex';
+  modal.setAttribute('aria-hidden', 'false');
 }
 
 function goBack() {
-  document.getElementById('result').style.display = 'none';
-  document.getElementById('intake').style.display = 'block';
+  const resultEl = document.getElementById('result');
+  const intakeEl = document.getElementById('intake');
+  resultEl.style.display = 'none';
+  resultEl.setAttribute('aria-hidden', 'true');
+  intakeEl.style.display = 'block';
+  intakeEl.setAttribute('aria-hidden', 'false');
   document.getElementById('status').textContent = '';
   window.scrollTo({ top: 0, behavior: 'smooth' });
+  // Return focus to the top of the intake form for screen readers.
+  document.getElementById('age').focus();
 }
 
 async function refreshResult() {
@@ -1299,9 +1330,13 @@ async function refreshResult() {
 
 function displayResults(data) {
   lastResult = data;
-  // Swap views
-  document.getElementById('intake').style.display = 'none';
-  document.getElementById('result').style.display = 'block';
+  // Swap views (also flip aria-hidden so screen readers only see the live view)
+  const intakeEl = document.getElementById('intake');
+  const resultEl = document.getElementById('result');
+  intakeEl.style.display = 'none';
+  intakeEl.setAttribute('aria-hidden', 'true');
+  resultEl.style.display = 'block';
+  resultEl.setAttribute('aria-hidden', 'false');
   window.scrollTo({ top: 0, behavior: 'instant' });
 
   // Location + sensor + time (fully reset each time so no stale text survives an edit)
@@ -1310,10 +1345,15 @@ function displayResults(data) {
   document.getElementById('res-station').textContent  = data.station        || '';
   document.getElementById('res-sep').style.display    = (data.updated_ago && data.station) ? 'inline' : 'none';
 
-  // Headline & mascot
+  // Headline & mascot (descriptive alt text so screen-reader users know which mascot variant is shown)
   document.getElementById('res-headline').textContent = data.headline_friendly || data.headline;
   document.getElementById('mascot').src = `/mascot_l${data.display_band}.png`;
-  document.getElementById('mascot').alt = `PionAir mascot for band ${data.display_band}`;
+  const bandWord = ['', 'very safe', 'safe', 'fair', 'moderate', 'unhealthy', 'very unhealthy', 'hazardous', 'extremely hazardous'][data.display_band] || `band ${data.display_band}`;
+  document.getElementById('mascot').alt = `PionAir mascot showing a ${bandWord} air exposure level for you`;
+
+  // Update the tolerance scale's aria-label with the user's position
+  const scaleEl = document.getElementById('tolerance-scale');
+  if (scaleEl) scaleEl.setAttribute('aria-label', `Your tolerance level is ${data.display_band} out of 8, where 1 is safe and 8 is harmful`);
 
   // AQI tile - highlighted with EPA category color/text
   const aqiNum = document.getElementById('aqi-num');
