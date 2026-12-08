@@ -284,12 +284,32 @@ def geocode_address(query: str) -> tuple[float, float, str]:
     return float(data[0]["lat"]), float(data[0]["lon"]), data[0]["display_name"]
 
 
-def fetch_purpleair_aqi(lat: float, lon: float) -> tuple[float, str, str, float, float, int]:
-    """Returns (aqi, sensor_name, pollutant_display, epa_pm25, humidity, seconds_since_update)."""
-    if not PURPLEAIR_API_READ_KEY:
-        raise ValueError("PurpleAir API key is missing. Set the PURPLEAIR_API_KEY environment variable.")
+def _sensor_name_is_junk(name: str) -> bool:
+    """Heuristic sanity check for a PurpleAir sensor name. PurpleAir sensor names are
+    user-chosen, so they can be anything from a real landmark ("PS 149 Rooftop") to a
+    test string ("test_do_not_use") or a bare device ID. We show the name to users
+    only when it looks like a real place."""
+    if not name or not isinstance(name, str):
+        return True
+    n = name.strip()
+    if len(n) < 3 or len(n) > 60:
+        return True
+    low = n.lower()
+    bad_substrings = ("test", "dontuse", "do_not_use", "do not use", "dummy", "temp sensor", "temporary", "ignore")
+    if any(s in low for s in bad_substrings):
+        return True
+    # Needs at least one letter (not purely digits / MAC address / serial number)
+    if not any(c.isalpha() for c in n):
+        return True
+    # If it's mostly digits/punctuation, treat as junk
+    letter_frac = sum(1 for c in n if c.isalpha()) / len(n)
+    if letter_frac < 0.4:
+        return True
+    return False
 
-    delta = 0.05
+
+def _search_purpleair_box(lat: float, lon: float, delta: float) -> list:
+    """Low-level PurpleAir query inside a bounding box. Returns (fields, data_rows)."""
     params = {
         "fields": "name,latitude,longitude,pm2.5_cf_1,pm2.5_10minute,humidity,last_seen,location_type",
         "location_type": 0,
@@ -300,21 +320,20 @@ def fetch_purpleair_aqi(lat: float, lon: float) -> tuple[float, str, str, float,
     }
     url = f"https://api.purpleair.com/v1/sensors?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, headers={"X-API-Key": PURPLEAIR_API_READ_KEY})
-
     with urllib.request.urlopen(req, timeout=10) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
+    return payload.get("fields", []), payload.get("data", [])
 
-    fields = payload.get("fields", [])
-    data_rows = payload.get("data", [])
-    if not data_rows:
-        raise RuntimeError("No working neighborhood air sensors found close to this spot.")
 
+def _pick_closest_sensor(fields: list, rows: list, lat: float, lon: float):
+    """Given PurpleAir rows, pick the closest sensor with a recent reading. Returns (row, idx, dist_deg) or (None, None, None)."""
+    if not fields or not rows:
+        return None, None, None
     idx = {f: i for i, f in enumerate(fields)}
     closest_row = None
     min_dist = float("inf")
     now = time.time()
-
-    for row in data_rows:
+    for row in rows:
         if row[idx["pm2.5_10minute"]] is None or row[idx["last_seen"]] is None:
             continue
         if now - row[idx["last_seen"]] > MAX_SENSOR_AGE_SECONDS:
@@ -325,20 +344,70 @@ def fetch_purpleair_aqi(lat: float, lon: float) -> tuple[float, str, str, float,
         if dist < min_dist:
             min_dist = dist
             closest_row = row
+    if closest_row is None:
+        return None, None, None
+    return closest_row, idx, min_dist
+
+
+def fetch_purpleair_aqi(lat: float, lon: float) -> tuple[float, str, str, float, float, int, dict]:
+    """Returns (aqi, sensor_name, pollutant_display, epa_pm25, humidity, seconds_since_update, fallback_info).
+
+    Progressively widens the bounding box when the initial ~3-mile search comes up empty, so a
+    user who types a ZIP with no nearby sensor still gets live data from the nearest sensor
+    rather than falling straight through to the long-term neighborhood average. The caller gets
+    back a `fallback_info` dict with:
+      - used (bool): True if the narrow search failed and we widened the box
+      - sensor_name (str|None): PurpleAir sensor display name when it passes the junk check
+      - distance_mi (float|None): rough miles from the user's point to the sensor
+    """
+    if not PURPLEAIR_API_READ_KEY:
+        raise ValueError("PurpleAir API key is missing. Set the PURPLEAIR_API_KEY environment variable.")
+
+    # Search widths in degrees. 0.05 ≈ 3 miles (original behavior). Each wider step is ~2-3x the previous radius.
+    search_widths = [0.05, 0.15, 0.40, 0.80]
+    closest_row = idx = min_dist = None
+    width_used = None
+
+    for width in search_widths:
+        fields, rows = _search_purpleair_box(lat, lon, width)
+        if not rows:
+            continue
+        candidate_row, candidate_idx, candidate_dist = _pick_closest_sensor(fields, rows, lat, lon)
+        if candidate_row is not None:
+            closest_row, idx, min_dist = candidate_row, candidate_idx, candidate_dist
+            width_used = width
+            break
 
     if closest_row is None:
         raise RuntimeError("No neighborhood air sensors with a recent reading were found close to this spot.")
 
     sensor_name = closest_row[idx["name"]]
+    s_lat = closest_row[idx["latitude"]]
+    s_lon = closest_row[idx["longitude"]]
     raw_pm25 = float(closest_row[idx["pm2.5_10minute"]])
     humidity = float(closest_row[idx["humidity"]] or 50.0)
-    seconds_ago = int(now - closest_row[idx["last_seen"]])
+    seconds_ago = int(time.time() - closest_row[idx["last_seen"]])
 
     epa_pm25 = max(0.5, 0.524 * raw_pm25 - 0.0862 * humidity + 5.75)
     aqi = pm25_to_aqi(epa_pm25)
     pollutant_detail = f"{epa_pm25:.1f} µg/m³"
 
-    return aqi, sensor_name, pollutant_detail, epa_pm25, humidity, seconds_ago
+    # If we had to widen beyond the original 3-mile box, tell the caller so the UI can flag it.
+    # 1 degree latitude ≈ 69 miles; this is a rough but adequate conversion for a user-facing label.
+    # We pass the sensor's display name through a sanity check since PurpleAir names are user-
+    # chosen and sometimes meaningless ("test1", "sensor_a"); we only show names that look
+    # like real places to the end user.
+    fallback_info = {"used": False, "sensor_name": None, "distance_mi": None}
+    if width_used is not None and width_used > 0.05:
+        distance_mi = round(min_dist * 69.0, 1)
+        clean_name = None if _sensor_name_is_junk(sensor_name) else sensor_name
+        fallback_info = {
+            "used": True,
+            "sensor_name": clean_name,
+            "distance_mi": distance_mi,
+        }
+
+    return aqi, sensor_name, pollutant_detail, epa_pm25, humidity, seconds_ago, fallback_info
 
 
 def fetch_openweather_pollutants(lat: float, lon: float) -> dict:
@@ -444,6 +513,8 @@ HTML_PAGE = """<!DOCTYPE html>
   <meta name="apple-mobile-web-app-title" content="PionAir">
   <meta name="theme-color" content="#ffffff">
   <title>Pionair - Health & Air Checker</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="apple-touch-icon" href="/favicon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
@@ -521,14 +592,21 @@ HTML_PAGE = """<!DOCTYPE html>
 
     /* ---------- results ---------- */
     #result { display: none; }
-    .top-header { padding: 8px 20px 0; display: flex; justify-content: space-between; align-items: flex-start; }
-    .loc { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+    .top-header { padding: 8px 20px 0; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+    .top-header > div:first-child { min-width: 0; flex: 1 1 auto; }
+    .loc { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    #res-location { word-break: break-word; }
     .loc-time { font-size: 12px; color: var(--ink-soft); margin-top: 2px; }
     .menu-btn {
       background: none; border: none; cursor: pointer;
       width: 36px; height: 36px; display: flex; align-items: center; justify-content: center;
       padding: 0; border-radius: 50%;
       transition: background 0.15s;
+      flex-shrink: 0;
+    }
+    @media (max-width: 480px) {
+      .top-header { gap: 12px; padding-right: 16px; }
+      .menu-btn { margin-left: 4px; }
     }
     .menu-btn:hover { background: #f0efea; }
     .menu-btn svg { width: 22px; height: 22px; stroke: var(--ink); fill: none; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
@@ -582,9 +660,28 @@ HTML_PAGE = """<!DOCTYPE html>
     .metric-desc { font-size: 11.5px; color: var(--ink-soft); margin-top: 6px; font-weight: 600; }
     .metric.aqi .metric-desc { font-weight: 700; color: var(--ink); }
     .info-dot {
-      display: inline-flex; width: 14px; height: 14px; border-radius: 50%;
-      background: #e3e3e3; color: #777; font-size: 10px; align-items: center;
+      display: inline-flex; width: 16px; height: 16px; border-radius: 50%;
+      background: #e3e3e3; color: #555; font-size: 11px; align-items: center;
       justify-content: center; font-weight: 700;
+      border: none; padding: 0; cursor: pointer;
+      font-family: 'Figtree', inherit; line-height: 1;
+      transition: background 0.15s;
+    }
+    .info-dot:hover, .info-dot:focus-visible { background: #d4d4d4; outline: none; }
+    .metric-label-row { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; }
+    .metric-label-row .metric-label { margin-bottom: 0; }
+
+    /* Info popover — small floating bubble anchored below the tapped icon */
+    #info-pop {
+      position: fixed; z-index: 1000; max-width: 280px;
+      background: #0f0f10; color: #fff; padding: 12px 14px;
+      border-radius: 12px; font-size: 13px; line-height: 1.45; font-weight: 500;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.25);
+      display: none;
+    }
+    #info-pop::after {
+      content: ''; position: absolute; top: -6px; left: var(--arrow-x, 20px);
+      width: 12px; height: 12px; background: #0f0f10; transform: rotate(45deg);
     }
 
     .card {
@@ -613,7 +710,6 @@ HTML_PAGE = """<!DOCTYPE html>
     .scale-ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-soft); margin-top: 6px; font-weight: 500; }
     .scale-help { font-size: 13px; margin-top: 18px; line-height: 1.55; color: #333; }
     .scale-help b { display: block; margin-bottom: 6px; font-size: 14px; }
-
     .nyc-card { margin: 18px 20px 0; background: var(--surface); border-radius: var(--radius-lg); padding: 18px; }
     .nyc-card h4 { margin: 0 0 10px; font-size: 14px; font-weight: 800; display: flex; align-items: center; gap: 6px; }
     .nyc-card p { margin: 0 0 10px; font-size: 13px; color: #333; line-height: 1.5; }
@@ -862,12 +958,18 @@ HTML_PAGE = """<!DOCTYPE html>
 
     <div class="metrics">
       <div class="metric aqi highlight" id="aqi-metric">
-        <div class="metric-label">AQI</div>
+        <div class="metric-label-row">
+          <div class="metric-label">AQI</div>
+          <button type="button" class="info-dot" data-info="aqi" aria-label="More info about AQI">i</button>
+        </div>
         <div class="metric-value" id="aqi-num" style="color:#10b981;">--</div>
         <div class="metric-desc" id="aqi-desc">--</div>
       </div>
       <div class="metric">
-        <div class="metric-label">PM2.5</div>
+        <div class="metric-label-row">
+          <div class="metric-label">PM2.5</div>
+          <button type="button" class="info-dot" data-info="pm25" aria-label="More info about PM2.5">i</button>
+        </div>
         <div class="metric-value" id="pm25-num" style="color:#6366f1;">--</div>
         <div class="metric-unit">µg/m³</div>
         <div class="metric-desc" id="pm25-src"></div>
@@ -885,7 +987,7 @@ HTML_PAGE = """<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <div class="card-title">Air quality index tolerance level <span class="info-dot">i</span></div>
+      <div class="card-title">Air quality index tolerance level <button type="button" class="info-dot" data-info="tolerance" aria-label="More info about tolerance level">i</button></div>
       <div class="scale-row">
         <div class="markers">
           <span id="mark-you" style="left: 43.75%;">You</span>
@@ -904,6 +1006,7 @@ HTML_PAGE = """<!DOCTYPE html>
 
     <div class="inline-note" id="sensitive-note" style="display:none;">You are in a group the EPA lists as sensitive to particle pollution (age 65 or older, or heart disease), so your alert level is one step higher when the AQI is 101 or above.</div>
     <div class="inline-note" id="aqi-estimated-note" style="display:none;">No live sensor found nearby — this score uses the typical level for your neighborhood, not today's air.</div>
+    <div class="inline-note" id="sensor-fallback-note" style="display:none;">📍 <span id="sensor-fallback-text"></span></div>
 
     <div class="nyc-card" id="nyc-card" style="display:none;">
       <h4>🏙️ Your neighborhood, long term</h4>
@@ -994,6 +1097,9 @@ HTML_PAGE = """<!DOCTYPE html>
 <!-- Toast for share status -->
 <div class="share-toast" id="share-toast">Copied to clipboard</div>
 
+<!-- Info popover (shared across all "i" icons) -->
+<div id="info-pop" role="dialog" aria-live="polite"></div>
+
 <!-- html2canvas for generating the share-card PNG -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 
@@ -1011,6 +1117,72 @@ HTML_PAGE = """<!DOCTYPE html>
 let currentEvaluatedAQI = 50;
 let lastResult = null;   // stores the last displayResults payload, for the share card
 let lastPayload = null;  // stores the last API request payload, for the refresh button
+
+// ---------- Info-icon popovers ----------
+// Tapping any .info-dot shows a shared popover with the text below. Tapping the
+// same icon again, pressing Escape, or tapping anywhere else closes it.
+const INFO_TEXTS = {
+  aqi: "The U.S. EPA Air Quality Index (0–500) summarizes how clean or polluted the air is. 0–50 is good, 51–100 moderate, 101+ increasingly unhealthy. PionAir uses your nearest PurpleAir sensor's 10-minute average.",
+  pm25: "PM2.5 is fine particle pollution — soot, smoke, and dust smaller than 2.5 micrometers. It can travel deep into the lungs and bloodstream. Driven by traffic, cooking, construction, and wildfires. The EPA considers 12 µg/m³ the long-term healthy limit.",
+  tolerance: "Your tolerance level combines today's air quality with your personal risk factors (age, sex, conditions, smoking, family history). The 1–8 scale tells you how much today's air affects you specifically, not just the general population. A higher number means your body is more sensitive to current conditions.",
+};
+
+function hideInfoPop() {
+  const pop = document.getElementById('info-pop');
+  pop.style.display = 'none';
+  pop.dataset.anchor = '';
+}
+
+function showInfoPop(btn) {
+  const key = btn.dataset.info;
+  const text = INFO_TEXTS[key];
+  if (!text) return;
+  const pop = document.getElementById('info-pop');
+
+  // If popover is already open for this icon, close it (toggle behavior).
+  if (pop.style.display === 'block' && pop.dataset.anchor === key) {
+    hideInfoPop();
+    return;
+  }
+
+  pop.textContent = text;
+  pop.dataset.anchor = key;
+  pop.style.display = 'block';
+
+  // Position below the button, clamped to the viewport.
+  const rect = btn.getBoundingClientRect();
+  const popW = pop.offsetWidth;
+  const vw = window.innerWidth;
+  let left = rect.left + (rect.width / 2) - (popW / 2);
+  left = Math.max(12, Math.min(left, vw - popW - 12));
+  const top = rect.bottom + 10;
+  pop.style.left = left + 'px';
+  pop.style.top = top + 'px';
+
+  // Position the little arrow so it points at the button center.
+  const arrowX = rect.left + (rect.width / 2) - left - 6;
+  pop.style.setProperty('--arrow-x', arrowX + 'px');
+}
+
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('.info-dot');
+  if (btn) {
+    e.stopPropagation();
+    showInfoPop(btn);
+    return;
+  }
+  // Click outside any info-dot: close the popover.
+  if (document.getElementById('info-pop').style.display === 'block') {
+    hideInfoPop();
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') hideInfoPop();
+});
+
+window.addEventListener('scroll', hideInfoPop, true);
+window.addEventListener('resize', hideInfoPop);
 
 function toggleMode() {
   const mode = document.querySelector('input[name="loc_mode"]:checked').value;
@@ -1174,6 +1346,28 @@ function displayResults(data) {
   // Notes
   document.getElementById('sensitive-note').style.display      = data.sensitive_rule_active ? 'block' : 'none';
   document.getElementById('aqi-estimated-note').style.display  = data.aqi_estimated         ? 'block' : 'none';
+
+  // Nearest-sensor fallback notification: shown when PurpleAir had to widen the search
+  // beyond the ~3-mile box around the user's ZIP to find a working sensor. We show the
+  // sensor's name when it passes a junk check on the backend, otherwise distance only.
+  const sf = data.sensor_fallback;
+  const sfNote = document.getElementById('sensor-fallback-note');
+  if (sf && sf.used) {
+    let msg;
+    if (sf.sensor_name && sf.distance_mi != null) {
+      msg = `No sensor in your ZIP code — using "${sf.sensor_name}" (about ${sf.distance_mi} miles away), the nearest working sensor.`;
+    } else if (sf.sensor_name) {
+      msg = `No sensor in your ZIP code — using "${sf.sensor_name}", the nearest working sensor.`;
+    } else if (sf.distance_mi != null) {
+      msg = `No sensor found in your immediate area — these results come from the nearest working sensor, about ${sf.distance_mi} miles from you.`;
+    } else {
+      msg = "No sensor found in your immediate area — these results come from the nearest working sensor.";
+    }
+    document.getElementById('sensor-fallback-text').textContent = msg;
+    sfNote.style.display = 'block';
+  } else {
+    sfNote.style.display = 'none';
+  }
 
   // NYC card
   const nyc = data.nyc_context;
@@ -1413,6 +1607,22 @@ class DataUnavailable(Exception):
 
 class AppHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        # Serve the favicon / browser-tab logo
+        if self.path == '/favicon.png' or self.path == '/favicon.ico':
+            try:
+                with open('favicon.png', 'rb') as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/png')
+                self.send_header('Content-Length', str(len(data)))
+                self.send_header('Cache-Control', 'public, max-age=86400')
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            except FileNotFoundError:
+                self.send_error(404)
+                return
+
         # Serve the 8 mascot PNGs
         if self.path.startswith('/mascot_') and self.path.endswith('.png'):
             filename = self.path.lstrip('/')
@@ -1453,6 +1663,7 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                 model_pm25 = None
                 pm25_source = "live"
                 seconds_ago = None
+                sensor_fallback = {"used": False, "sensor_name": None, "distance_mi": None}
                 if "manual_aqi" in payload:
                     aqi = float(payload["manual_aqi"])
                     label = f"Manual Input (AQI {aqi:.0f})"
@@ -1483,7 +1694,7 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                     ctx = nyc_context(lat, lon, zip_hint=payload.get("query"))
 
                     try:
-                        aqi, station, pollutant, epa_pm25, humidity, seconds_ago = fetch_purpleair_aqi(lat, lon)
+                        aqi, station, pollutant, epa_pm25, humidity, seconds_ago, sensor_fallback = fetch_purpleair_aqi(lat, lon)
                         live_pm25 = epa_pm25
                     except Exception as sensor_exc:
                         if not ctx:
@@ -1527,6 +1738,10 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                 display_band = aqi_to_display_band(aqi, sensitive=sensitive_now)
                 you_pct = (display_band - 0.5) / 8.0 * 100.0
                 headline_friendly = BAND_HEADLINES.get(display_band, "")
+                # Personal tolerance score: 0-10 scale derived from the model's raw probability.
+                # Higher = more sensitive to air pollution. Moves with every input toggle (diabetes,
+                # sex, smoking, etc.) so users can see the effect of each risk factor directly.
+                tolerance_score = round(min(10.0, prob * 100), 1)
 
                 resp = {
                     "location_label": label,
@@ -1558,6 +1773,8 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                     "you_pct": round(you_pct, 2),
                     "headline_friendly": headline_friendly,
                     "updated_ago": format_seconds_ago(seconds_ago),
+                    "tolerance_score": tolerance_score,
+                    "sensor_fallback": sensor_fallback,
                 }
                 self.send_response(200)
             except DataUnavailable as exc:
