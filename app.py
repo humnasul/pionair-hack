@@ -18,10 +18,13 @@ import http.server
 import json
 import math
 import os
+import re
+import threading
 import time
 import traceback
 import urllib.parse
 import urllib.request
+import uuid
 import webbrowser
 # imports for ml processing, web server, and API requests
 
@@ -43,6 +46,25 @@ MODEL_JSON_PATH = "trained_model.json"
 PURPLEAIR_API_READ_KEY = os.getenv("PURPLEAIR_API_KEY", "")
 OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY", "")
 MAX_SENSOR_AGE_SECONDS = 3600  # ignore PurpleAir sensors that have not reported in the last hour
+
+# ---------------- WALL DEMO CONFIGURATION ----------------
+# The wall display is a demo-only feature. Event name shown in the wall header.
+WALL_EVENT_NAME = os.getenv("WALL_EVENT_NAME", "PIT Pop-Up")
+# File on disk used to snapshot wall submissions so they survive a surprise restart.
+WALL_SNAPSHOT_PATH = os.getenv("WALL_SNAPSHOT_PATH", "wall_submissions.json")
+# One submission per IP per this many seconds, to prevent flooding from one phone.
+WALL_RATE_LIMIT_SECONDS = 60
+# Hard cap on how many entries the wall holds in memory at once. Older ones are
+# evicted when a new submission would push past this limit.
+WALL_MAX_ENTRIES = 500
+# A tiny blocklist for the first-name field. This is a minimum viable filter —
+# the goal is to catch common test inputs and obvious slurs without claiming to
+# be exhaustive. For a real public deployment, swap for a maintained wordlist.
+NAME_BLOCKLIST_SUBSTRINGS = {
+    "test", "admin", "null", "undefined", "n/a", "none",
+    "fuck", "shit", "bitch", "nigg", "faggot", "slut", "whore", "cunt",
+    "retard", "kike", "chink", "spic", "tranny",
+}
 
 
 def _print_startup_diagnostics():
@@ -282,6 +304,166 @@ def geocode_address(query: str) -> tuple[float, float, str]:
             raise ValueError(f"Could not find '{query}'. Try typing a 5-digit zip code or city name.")
 
     return float(data[0]["lat"]), float(data[0]["lon"]), data[0]["display_name"]
+
+
+# ------------------------------------------------------------------------------
+# WALL DEMO: borough derivation + in-memory store
+# ------------------------------------------------------------------------------
+# The wall shows a person's "general location" (borough or city) alongside their
+# first name and mascot. We derive it from the Nominatim label we already have
+# in hand, and fall back to a reverse-geocode call only if parsing fails.
+
+NYC_BOROUGHS = ("Manhattan", "Brooklyn", "Queens", "Bronx", "Staten Island")
+
+
+def derive_general_location(label: str, lat: float, lon: float) -> str:
+    """Return a short public-safe label for the wall: borough or city name.
+
+    1. First, look for a NYC borough name in the Nominatim label — fast and
+       avoids a second API call. Nominatim's standard label for a NYC address
+       usually contains the borough.
+    2. Otherwise reverse-geocode the lat/lon and pull a city/town/suburb field.
+    3. If both fail, return a generic "Somewhere nearby" rather than leaking
+       the raw label (which could be a full street address).
+    """
+    if label:
+        for borough in NYC_BOROUGHS:
+            if borough in label:
+                return borough
+
+    try:
+        url = (
+            f"https://nominatim.openstreetmap.org/reverse?lat={lat}&lon={lon}"
+            "&format=json&zoom=10&addressdetails=1"
+        )
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "PlayfulHealthAir/9.0 (wall-demo)"}
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        addr = payload.get("address") or {}
+        for key in ("borough", "city", "town", "suburb", "village", "county"):
+            v = addr.get(key)
+            if v and isinstance(v, str):
+                # Trim trailing qualifiers like "New York County" → "New York"
+                v = v.replace(" County", "").strip()
+                if v:
+                    return v
+    except Exception:
+        pass
+
+    return "Somewhere nearby"
+
+
+# In-memory wall store. A list of dicts, newest-first, with a lock for
+# concurrent access. Snapshot to disk on every write so a dyno restart during
+# the demo doesn't wipe the day's submissions.
+_wall_lock = threading.Lock()
+_wall_entries: list = []
+# IP → epoch-seconds of last successful submit; used for rate-limiting.
+_wall_rate_tracker: dict = {}
+
+
+def _load_wall_snapshot() -> None:
+    """Populate the in-memory wall store from disk on startup. Safe to call
+    repeatedly — subsequent calls are a no-op once the store is populated."""
+    global _wall_entries
+    if _wall_entries:
+        return
+    try:
+        with open(WALL_SNAPSHOT_PATH, "r") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            _wall_entries = data
+            print(f"[wall] Restored {len(_wall_entries)} entries from snapshot.")
+    except FileNotFoundError:
+        pass
+    except Exception as exc:
+        print(f"[wall] Snapshot restore failed: {exc!r}")
+
+
+def _save_wall_snapshot() -> None:
+    """Write the current in-memory store to disk. Called under _wall_lock."""
+    try:
+        tmp_path = WALL_SNAPSHOT_PATH + ".tmp"
+        with open(tmp_path, "w") as f:
+            json.dump(_wall_entries, f)
+        os.replace(tmp_path, WALL_SNAPSHOT_PATH)
+    except Exception as exc:
+        print(f"[wall] Snapshot save failed: {exc!r}")
+
+
+def _is_name_acceptable(name: str) -> tuple[bool, str]:
+    """Light content filter for the first-name field. Returns (ok, reason)."""
+    if not name or not isinstance(name, str):
+        return False, "Name is required."
+    stripped = name.strip()
+    if not (1 <= len(stripped) <= 20):
+        return False, "Name must be 1 to 20 characters."
+    # Require at least one letter; allow spaces, hyphens, apostrophes, periods.
+    if not re.match(r"^[A-Za-z][A-Za-z .'\-]*$", stripped):
+        return False, "Name can use letters, spaces, hyphens, apostrophes, and periods."
+    lowered = stripped.lower()
+    for bad in NAME_BLOCKLIST_SUBSTRINGS:
+        if bad in lowered:
+            return False, "That name isn't accepted. Please use a real first name or initials."
+    return True, ""
+
+
+def add_wall_entry(
+    first_name: str,
+    location: str,
+    mascot_band: int,
+    aqi: float | None,
+    submitter_ip: str,
+) -> tuple[bool, str, dict | None]:
+    """Record a submission on the wall. Returns (ok, error_message, entry)."""
+    ok, reason = _is_name_acceptable(first_name)
+    if not ok:
+        return False, reason, None
+
+    if not isinstance(mascot_band, int) or not (1 <= mascot_band <= 8):
+        return False, "Invalid mascot band.", None
+
+    safe_location = str(location or "Somewhere nearby")[:60]
+    safe_name = first_name.strip()
+
+    now = time.time()
+    with _wall_lock:
+        last_submit = _wall_rate_tracker.get(submitter_ip, 0.0)
+        if now - last_submit < WALL_RATE_LIMIT_SECONDS:
+            remaining = int(WALL_RATE_LIMIT_SECONDS - (now - last_submit))
+            return False, f"You can send another in {remaining}s.", None
+
+        entry = {
+            "id": uuid.uuid4().hex,
+            "first_name": safe_name,
+            "location": safe_location,
+            "mascot_band": int(mascot_band),
+            "aqi": int(aqi) if isinstance(aqi, (int, float)) else None,
+            "timestamp": int(now),
+        }
+        _wall_entries.insert(0, entry)
+        del _wall_entries[WALL_MAX_ENTRIES:]
+        _wall_rate_tracker[submitter_ip] = now
+        _save_wall_snapshot()
+
+    return True, "", entry
+
+
+def list_wall_entries() -> list:
+    """Return a shallow copy of the current wall entries, newest-first."""
+    with _wall_lock:
+        return list(_wall_entries)
+
+
+def reset_wall_entries() -> int:
+    """Clear all wall entries. Returns the number removed."""
+    with _wall_lock:
+        removed = len(_wall_entries)
+        _wall_entries.clear()
+        _save_wall_snapshot()
+    return removed
 
 
 def _sensor_name_is_junk(name: str) -> bool:
@@ -788,6 +970,36 @@ HTML_PAGE = """<!DOCTYPE html>
     }
     .share-btn:disabled { background: #94a3b8; cursor: not-allowed; }
     .share-btn svg { width: 18px; height: 18px; }
+    /* Secondary "Share to wall" button — lighter styling so it doesn't compete
+       with the primary dark share button above it. */
+    .wall-btn {
+      width: 100%; margin-top: 10px;
+      background: #fff; color: var(--ink);
+      border: 1.5px solid var(--ink); border-radius: 999px;
+      padding: 14px 20px; font-size: 14.5px; font-weight: 700;
+      font-family: inherit; cursor: pointer;
+      display: flex; align-items: center; justify-content: center; gap: 10px;
+      transition: background 0.15s;
+    }
+    .wall-btn:hover { background: #f6f6f4; }
+    .wall-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .wall-btn svg { width: 18px; height: 18px; }
+    .wall-caveat {
+      font-size: 11.5px; color: var(--ink-soft);
+      margin-top: 8px; text-align: center; line-height: 1.4;
+    }
+    /* First-name entry input for the wall-submit modal */
+    #wall-name-input {
+      width: 100%; padding: 13px 14px; font-size: 16px; font-weight: 600;
+      border: 1.5px solid var(--border); border-radius: 12px;
+      font-family: inherit; color: var(--ink);
+      background: #fff; margin: 4px 0 8px;
+    }
+    #wall-name-input:focus { outline: 2px solid var(--ink); outline-offset: 0; }
+    #wall-name-error {
+      font-size: 12px; color: #c0392b; min-height: 1em;
+      margin-bottom: 10px; text-align: left; font-weight: 600;
+    }
     /* Visually hidden text that remains accessible to screen readers */
     .visually-hidden {
       position: absolute !important; width: 1px; height: 1px;
@@ -1107,6 +1319,16 @@ HTML_PAGE = """<!DOCTYPE html>
         </svg>
         <span id="share-btn-label">Share my result</span>
       </button>
+      <button class="wall-btn" id="wall-btn" onclick="openWallSubmit()"
+              aria-label="Share your result to the live public wall display">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <rect x="2" y="4" width="20" height="13" rx="2"/>
+          <line x1="8" y1="21" x2="16" y2="21"/>
+          <line x1="12" y1="17" x2="12" y2="21"/>
+        </svg>
+        <span>Share to wall (publicly displayed)</span>
+      </button>
+      <div class="wall-caveat">Your first name, mascot, and borough will appear on a shared screen at the booth.</div>
     </section>
 
     <footer class="sources" aria-label="Data sources">
@@ -1207,6 +1429,28 @@ HTML_PAGE = """<!DOCTYPE html>
     <div role="group" aria-label="Phone GPS choice">
       <button class="modal-primary-btn" onclick="safariGpsChooseZip()" aria-label="Switch to ZIP or city name entry">Use ZIP code / city instead</button>
       <button class="modal-secondary-btn" onclick="safariGpsContinueAnyway()" aria-label="Continue with Phone GPS on Safari anyway">Try Phone GPS anyway</button>
+    </div>
+  </div>
+</div>
+
+<!-- Wall submit modal: asks for a first name before posting to the wall -->
+<div class="modal-overlay" id="wall-submit-modal" role="dialog" aria-modal="true"
+     aria-labelledby="wall-submit-title" aria-describedby="wall-submit-body" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-icon" aria-hidden="true">📺</div>
+    <h2 class="modal-title" id="wall-submit-title">Share to the live wall</h2>
+    <div class="modal-body" id="wall-submit-body">
+      Your mascot and <b id="wall-submit-location">borough</b> will appear on the booth's shared screen. What's your first name?
+    </div>
+    <div>
+      <label class="visually-hidden" for="wall-name-input">Your first name</label>
+      <input id="wall-name-input" type="text" placeholder="e.g. Humna" maxlength="20"
+             autocomplete="given-name" aria-describedby="wall-name-error">
+      <div id="wall-name-error" role="alert"></div>
+      <button class="modal-primary-btn" id="wall-submit-btn" onclick="submitToWall()"
+              aria-label="Send your result to the live wall">Send to wall</button>
+      <button class="modal-secondary-btn" onclick="closeWallSubmit()"
+              aria-label="Cancel wall submission">Cancel</button>
     </div>
   </div>
 </div>
@@ -1660,6 +1904,114 @@ function safariGpsContinueAnyway() {
 })();
 
 // ---------- Share card generation ----------
+// ---------- Wall submission ----------
+// Uses the same result payload that drives the share card. On submit we post
+// {first_name, location, mascot_band, aqi} to the wall endpoint. Toast only
+// on success per the user's preference — no QR, no redirect, no extra UI.
+
+function openWallSubmit() {
+  if (!lastResult) {
+    showToast('Finish your check first, then share.');
+    return;
+  }
+  const modal = document.getElementById('wall-submit-modal');
+  const input = document.getElementById('wall-name-input');
+  const err = document.getElementById('wall-name-error');
+  const locationLabel = document.getElementById('wall-submit-location');
+  if (locationLabel) {
+    locationLabel.textContent = lastResult.general_location || 'borough';
+  }
+  if (err) err.textContent = '';
+  if (input) {
+    input.value = '';
+    // Delay focus so the modal animation settles first — mobile browsers
+    // can scroll the viewport awkwardly if we focus mid-transition.
+    setTimeout(() => input.focus(), 150);
+  }
+  modal.style.display = 'flex';
+  modal.setAttribute('aria-hidden', 'false');
+}
+
+function closeWallSubmit() {
+  const modal = document.getElementById('wall-submit-modal');
+  modal.style.display = 'none';
+  modal.setAttribute('aria-hidden', 'true');
+}
+
+// Minimal client-side profanity filter — same substrings as the server's list
+// so the user gets instant feedback for obvious cases. Server is still the
+// source of truth; anything that slips past this will be rejected by the API.
+const WALL_NAME_BLOCKLIST = [
+  'test','admin','null','undefined',
+  'fuck','shit','bitch','nigg','faggot','slut','whore','cunt',
+  'retard','kike','chink','spic','tranny',
+];
+
+function validateWallName(name) {
+  const stripped = (name || '').trim();
+  if (!stripped) return "Please enter a first name.";
+  if (stripped.length > 20) return "Max 20 characters.";
+  if (!/^[A-Za-z][A-Za-z .'-]*$/.test(stripped)) {
+    return "Letters, spaces, hyphens, apostrophes, and periods only.";
+  }
+  const low = stripped.toLowerCase();
+  for (const bad of WALL_NAME_BLOCKLIST) {
+    if (low.includes(bad)) return "Please use a real first name or initials.";
+  }
+  return null;
+}
+
+async function submitToWall() {
+  if (!lastResult) return;
+  const input = document.getElementById('wall-name-input');
+  const err = document.getElementById('wall-name-error');
+  const btn = document.getElementById('wall-submit-btn');
+  const name = (input.value || '').trim();
+
+  const localError = validateWallName(name);
+  if (localError) { err.textContent = localError; return; }
+  err.textContent = '';
+
+  btn.disabled = true;
+  btn.textContent = 'Sending…';
+  try {
+    const resp = await fetch('/api/wall/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        first_name: name,
+        location: lastResult.general_location || 'Somewhere nearby',
+        mascot_band: lastResult.display_band,
+        aqi: lastResult.aqi,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      err.textContent = data.error || 'Could not send. Try again.';
+      return;
+    }
+    closeWallSubmit();
+    showToast('Added to the wall ✓');
+  } catch (e) {
+    err.textContent = 'Network error. Try again.';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Send to wall';
+  }
+}
+
+// Allow Enter to submit from the name input.
+document.addEventListener('keydown', (e) => {
+  const modal = document.getElementById('wall-submit-modal');
+  if (!modal || modal.style.display !== 'flex') return;
+  if (e.key === 'Enter' && e.target && e.target.id === 'wall-name-input') {
+    e.preventDefault();
+    submitToWall();
+  } else if (e.key === 'Escape') {
+    closeWallSubmit();
+  }
+});
+
 function showToast(msg) {
   const toast = document.getElementById('share-toast');
   toast.textContent = msg;
@@ -1803,8 +2155,346 @@ class DataUnavailable(Exception):
     """Live air data is unavailable and there is no safe fallback."""
 
 
+# ------------------------------------------------------------------------------
+# WALL DEMO: the display page served at /wall
+# ------------------------------------------------------------------------------
+# Full-viewport page designed for a 1920x1080 TV or projector at the booth, but
+# also legible on a phone. Polls /api/wall/entries every 3 seconds, renders a
+# grid of cards (mascot + first name + borough), and provides a reset button in
+# the bottom-right corner for the demo operator. The event name is swapped in
+# from WALL_EVENT_NAME at render time.
+
+WALL_HTML_PAGE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PionAir — Live Wall</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #f6f6f4;
+      --ink: #0f0f10;
+      --ink-soft: #6b6b70;
+      --border: #e8e6e0;
+      --accent: #10b981;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: 100%; }
+    body {
+      font-family: 'Figtree', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg); color: var(--ink);
+      min-height: 100vh; display: flex; flex-direction: column;
+    }
+
+    /* Header strip */
+    .wall-header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 18px 32px 14px;
+      border-bottom: 1px solid var(--border);
+      background: #fff;
+    }
+    .wall-brand {
+      display: flex; align-items: center; gap: 14px;
+      font-size: 24px; font-weight: 900; letter-spacing: -0.02em;
+    }
+    .wall-brand .dot {
+      width: 12px; height: 12px; border-radius: 50%;
+      background: var(--accent);
+      animation: pulse 1.6s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.55; transform: scale(0.85); }
+    }
+    .wall-event {
+      font-size: 15px; font-weight: 700; color: var(--ink-soft);
+      letter-spacing: 0.08em; text-transform: uppercase;
+    }
+    .wall-meta {
+      display: flex; gap: 20px; align-items: center;
+      font-size: 14px; color: var(--ink-soft); font-weight: 600;
+    }
+    .wall-meta .count { color: var(--ink); font-weight: 800; }
+
+    /* Grid area */
+    main.wall-grid-wrap {
+      flex: 1; padding: 28px 32px 90px; overflow-y: auto;
+    }
+    .wall-grid {
+      display: grid; gap: 18px;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+    @media (max-width: 1500px) { .wall-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+    @media (max-width: 1100px) { .wall-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 760px)  { .wall-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 460px)  { .wall-grid { grid-template-columns: 1fr; } }
+
+    .wall-card {
+      background: #fff; border: 1px solid var(--border);
+      border-radius: 24px; padding: 18px 18px 22px;
+      display: flex; flex-direction: column; align-items: center;
+      text-align: center;
+      transition: transform 0.25s ease, box-shadow 0.25s ease;
+      animation: cardIn 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    }
+    @keyframes cardIn {
+      from { opacity: 0; transform: translateY(16px) scale(0.96); }
+      to   { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .wall-card:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(0,0,0,0.06); }
+    .wall-mascot {
+      width: 100%; aspect-ratio: 1 / 1; max-width: 220px;
+      display: flex; align-items: center; justify-content: center;
+      margin-bottom: 8px;
+    }
+    .wall-mascot img { width: 100%; height: 100%; object-fit: contain; }
+    .wall-name {
+      font-size: 24px; font-weight: 900; letter-spacing: -0.02em;
+      line-height: 1.1; margin-top: 4px;
+      word-break: break-word;
+    }
+    .wall-loc {
+      font-size: 14px; font-weight: 700; color: var(--ink-soft);
+      margin-top: 4px; letter-spacing: 0.02em;
+    }
+    .wall-badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      margin-top: 10px; padding: 4px 10px;
+      border-radius: 999px; font-size: 11px; font-weight: 800;
+      background: var(--bg); color: var(--ink-soft);
+      letter-spacing: 0.05em; text-transform: uppercase;
+    }
+    .wall-badge .num { color: var(--ink); }
+
+    /* Empty-state scaffold: show ghost cards so the grid structure is visible */
+    .wall-empty {
+      grid-column: 1 / -1;
+      display: flex; flex-direction: column; align-items: center;
+      justify-content: center; padding: 60px 20px;
+      text-align: center;
+    }
+    .wall-empty-title {
+      font-size: 32px; font-weight: 900; letter-spacing: -0.02em;
+      color: var(--ink); margin-bottom: 10px;
+    }
+    .wall-empty-sub {
+      font-size: 16px; color: var(--ink-soft); line-height: 1.5;
+      max-width: 520px;
+    }
+    .wall-ghost-grid {
+      margin-top: 36px; display: grid; gap: 18px; width: 100%;
+      grid-template-columns: repeat(5, minmax(0, 1fr)); opacity: 0.4;
+    }
+    @media (max-width: 1500px) { .wall-ghost-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+    @media (max-width: 1100px) { .wall-ghost-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 760px)  { .wall-ghost-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .wall-ghost {
+      background: repeating-linear-gradient(45deg, #fff 0, #fff 10px, #efefeb 10px, #efefeb 20px);
+      border: 1.5px dashed var(--border);
+      border-radius: 24px; aspect-ratio: 1 / 1.1;
+    }
+
+    /* Footer: reset button + brand note */
+    .wall-footer {
+      position: fixed; bottom: 0; left: 0; right: 0;
+      padding: 14px 24px;
+      display: flex; justify-content: space-between; align-items: center;
+      background: linear-gradient(to top, rgba(246,246,244,0.95), rgba(246,246,244,0));
+      pointer-events: none;
+    }
+    .wall-footer-brand {
+      font-size: 13px; color: var(--ink-soft); font-weight: 600;
+      pointer-events: auto;
+    }
+    .wall-reset-btn {
+      pointer-events: auto;
+      font-family: inherit; font-size: 13px; font-weight: 700;
+      padding: 10px 18px; border-radius: 999px;
+      background: #fff; color: var(--ink);
+      border: 1.5px solid var(--border);
+      cursor: pointer; transition: all 0.15s;
+    }
+    .wall-reset-btn:hover {
+      background: #c0392b; color: #fff; border-color: #c0392b;
+    }
+  </style>
+</head>
+<body>
+  <header class="wall-header">
+    <div class="wall-brand">
+      <span class="dot" aria-hidden="true"></span>
+      <span>PionAir</span>
+      <span class="wall-event" id="event-name">__EVENT_NAME__</span>
+    </div>
+    <div class="wall-meta">
+      <div><span class="count" id="entry-count">0</span> submissions</div>
+      <div id="current-time">--:--</div>
+    </div>
+  </header>
+
+  <main class="wall-grid-wrap">
+    <div class="wall-grid" id="wall-grid">
+      <!-- Cards injected here by JS -->
+    </div>
+  </main>
+
+  <footer class="wall-footer">
+    <div class="wall-footer-brand">Personalized NYC air quality. New cards appear every few seconds.</div>
+    <button class="wall-reset-btn" id="reset-btn" onclick="resetWall()"
+            aria-label="Clear all submissions from the wall">Reset wall</button>
+  </footer>
+
+  <script>
+    // Band labels map: display_band 1-8 → short word
+    const BAND_LABELS = {
+      1: 'Very safe', 2: 'Safe', 3: 'Fair', 4: 'Moderate',
+      5: 'Unhealthy', 6: 'Very unhealthy', 7: 'Hazardous', 8: 'Extreme'
+    };
+
+    // Tracks rendered entry ids so we only animate in genuinely new cards.
+    const renderedIds = new Set();
+
+    function pad(n) { return String(n).padStart(2, '0'); }
+    function updateClock() {
+      const d = new Date();
+      document.getElementById('current-time').textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
+    function renderEmptyState(grid) {
+      grid.innerHTML = `
+        <div class="wall-empty">
+          <div class="wall-empty-title">No submissions yet</div>
+          <div class="wall-empty-sub">
+            Finish your air check in PionAir, tap <b>Share to wall</b>, and your result will appear here within a few seconds.
+          </div>
+          <div class="wall-ghost-grid" aria-hidden="true">
+            <div class="wall-ghost"></div><div class="wall-ghost"></div>
+            <div class="wall-ghost"></div><div class="wall-ghost"></div>
+            <div class="wall-ghost"></div>
+          </div>
+        </div>`;
+    }
+
+    function cardHTML(entry) {
+      const band = Math.max(1, Math.min(8, parseInt(entry.mascot_band || 4, 10)));
+      const label = BAND_LABELS[band] || '';
+      // Escape text so a name like "Lee <script>" can't inject HTML.
+      const name = (entry.first_name || '').replace(/[&<>"']/g, c => (
+        { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+      ));
+      const loc = (entry.location || '').replace(/[&<>"']/g, c => (
+        { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+      ));
+      return `
+        <div class="wall-card" data-id="${entry.id}">
+          <div class="wall-mascot">
+            <img src="/mascot_l${band}.png" alt="Mascot for ${label}">
+          </div>
+          <div class="wall-name">${name}</div>
+          <div class="wall-loc">${loc}</div>
+          <div class="wall-badge"><span class="num">${band}</span> · ${label}</div>
+        </div>`;
+    }
+
+    async function fetchEntries() {
+      try {
+        const resp = await fetch('/api/wall/entries', { cache: 'no-store' });
+        if (!resp.ok) throw new Error('bad response');
+        const data = await resp.json();
+        renderGrid(data.entries || []);
+        document.getElementById('entry-count').textContent = (data.entries || []).length;
+      } catch (e) {
+        // Silent failure — leave the current grid up and try again on the next tick.
+        console.error('Wall fetch failed:', e);
+      }
+    }
+
+    function renderGrid(entries) {
+      const grid = document.getElementById('wall-grid');
+      if (!entries.length) {
+        if (renderedIds.size !== 0) renderedIds.clear();
+        renderEmptyState(grid);
+        return;
+      }
+      // If the set of ids matches what's rendered, skip re-rendering to keep
+      // scroll position and avoid flicker.
+      const newIds = new Set(entries.map(e => e.id));
+      let same = newIds.size === renderedIds.size;
+      if (same) {
+        for (const id of newIds) if (!renderedIds.has(id)) { same = false; break; }
+      }
+      if (same) return;
+
+      renderedIds.clear();
+      entries.forEach(e => renderedIds.add(e.id));
+      grid.innerHTML = entries.map(cardHTML).join('');
+    }
+
+    async function resetWall() {
+      if (!confirm('Clear all submissions from the wall?')) return;
+      try {
+        const resp = await fetch('/api/wall/reset', { method: 'POST' });
+        if (!resp.ok) throw new Error('bad response');
+        await fetchEntries();
+      } catch (e) {
+        alert('Reset failed — try again.');
+      }
+    }
+
+    // Poll every 3 seconds.
+    fetchEntries();
+    setInterval(fetchEntries, 3000);
+    updateClock();
+    setInterval(updateClock, 30000);
+  </script>
+</body>
+</html>"""
+
+# Substitute the event name set in config. Using a placeholder keeps the HTML
+# readable instead of threading it through f-strings and breaking CSS braces.
+WALL_HTML_PAGE = WALL_HTML_PAGE.replace("__EVENT_NAME__", WALL_EVENT_NAME)
+
+
 class AppHandler(http.server.BaseHTTPRequestHandler):
+    def _send_json(self, status: int, body: dict) -> None:
+        payload = json.dumps(body).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _client_ip(self) -> str:
+        # Render + most PaaS proxies set X-Forwarded-For. Fall back to the raw
+        # peer address if the header is absent.
+        xff = self.headers.get("X-Forwarded-For", "")
+        if xff:
+            return xff.split(",")[0].strip()
+        return self.client_address[0] if self.client_address else "unknown"
+
     def do_GET(self):
+        # ---- WALL DEMO ROUTES ----
+        # The live display page served at /wall. Full-viewport HTML intended for
+        # a TV or projector; also usable on a phone to peek at current state.
+        if self.path == '/wall' or self.path == '/wall/':
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(WALL_HTML_PAGE.encode("utf-8"))
+            return
+
+        # JSON feed polled by the wall page every few seconds.
+        if self.path == '/api/wall/entries':
+            return self._send_json(200, {
+                "event_name": WALL_EVENT_NAME,
+                "entries": list_wall_entries(),
+                "server_time": int(time.time()),
+            })
+
         # Serve the favicon / browser-tab logo
         if self.path == '/favicon.png' or self.path == '/favicon.ico':
             try:
@@ -1847,6 +2537,29 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(HTML_PAGE.encode("utf-8"))
 
     def do_POST(self):
+        # ---- WALL DEMO ROUTES ----
+        if self.path == "/api/wall/submit":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            except Exception:
+                return self._send_json(400, {"error": "Invalid request body."})
+
+            ok, msg, entry = add_wall_entry(
+                first_name=payload.get("first_name", ""),
+                location=payload.get("location", ""),
+                mascot_band=payload.get("mascot_band", 0),
+                aqi=payload.get("aqi"),
+                submitter_ip=self._client_ip(),
+            )
+            if ok:
+                return self._send_json(200, {"ok": True, "entry": entry})
+            return self._send_json(400, {"ok": False, "error": msg})
+
+        if self.path == "/api/wall/reset":
+            removed = reset_wall_entries()
+            return self._send_json(200, {"ok": True, "removed": removed})
+
         if self.path == "/api/evaluate":
             length = int(self.headers.get("Content-Length", 0))
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -1925,8 +2638,17 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                 # sex, smoking, etc.) so users can see the effect of each risk factor directly.
                 tolerance_score = round(min(10.0, prob * 100), 1)
 
+                # Derive a short public-safe location string for the wall feature.
+                # Only needed when the user had a real geocoded location (i.e. not
+                # when something forced lat/lon to None). Falls back gracefully.
+                try:
+                    wall_location = derive_general_location(label, lat, lon)
+                except Exception:
+                    wall_location = "Somewhere nearby"
+
                 resp = {
                     "location_label": label,
+                    "general_location": wall_location,
                     "aqi": aqi,
                     "station": station,
                     "pollutant": pollutant,
@@ -1981,11 +2703,18 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
 
 def main():
     _print_startup_diagnostics()
+    _load_wall_snapshot()  # restore wall submissions across restarts
     port = int(os.environ.get("PORT", 8000))
-    server = http.server.HTTPServer(("0.0.0.0", port), AppHandler)
+    server = http.server.ThreadingHTTPServer(("0.0.0.0", port), AppHandler)
     url = f"http://127.0.0.1:{port}"
     print(f"Pionair dashboard running at {url}")
-    webbrowser.open(url)
+    print(f"Wall display available at {url}/wall")
+    # Skip webbrowser.open on servers (no display), run interactively on laptops.
+    if not os.environ.get("PORT"):
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
     try:
         server.serve_forever()
     except KeyboardInterrupt:
