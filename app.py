@@ -545,6 +545,42 @@ HTML_PAGE = """<!DOCTYPE html>
     .intake-pad { padding: 20px 22px 28px; }
     .intake-title { font-size: 26px; font-weight: 800; letter-spacing: -0.01em; margin: 10px 0 6px; line-height: 1.2; }
     .intake-sub { font-size: 13px; color: var(--ink-soft); margin-bottom: 22px; line-height: 1.45; }
+
+    /* ---------- intro / welcome page ---------- */
+    #intro { display: block; }
+    .intro-pad {
+      padding: 32px 24px 28px; min-height: 100vh;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      text-align: center;
+    }
+    .intro-mascot-wrap {
+      width: 160px; height: 160px; margin-bottom: 18px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .intro-mascot-wrap img { width: 100%; height: 100%; object-fit: contain; }
+    .intro-title {
+      font-size: 34px; font-weight: 900; letter-spacing: -0.02em;
+      line-height: 1.15; margin: 4px 0 18px;
+    }
+    .intro-body {
+      font-size: 15px; color: var(--ink-soft); line-height: 1.55;
+      margin-bottom: 14px; max-width: 420px;
+    }
+    .intro-body b { color: var(--ink); font-weight: 700; }
+    .intro-fineprint {
+      font-size: 11.5px; color: var(--ink-soft); line-height: 1.5;
+      margin: 24px 0 14px; max-width: 420px; opacity: 0.85;
+    }
+    .intro-fineprint b { color: var(--ink); font-weight: 700; }
+    .intro-cta {
+      width: 100%; max-width: 360px; background: var(--ink); color: #fff;
+      border: none; border-radius: 999px; padding: 18px;
+      font-size: 17px; font-weight: 800; font-family: inherit; cursor: pointer;
+      letter-spacing: 0.01em;
+      transition: background 0.15s, transform 0.08s;
+    }
+    .intro-cta:hover { background: #2a2a2a; }
+    .intro-cta:active { transform: scale(0.98); }
     .q { font-size: 14px; font-weight: 700; margin: 22px 0 10px; }
     .input {
       width: 100%; border: 1px solid var(--border); background: #fff;
@@ -892,8 +928,29 @@ HTML_PAGE = """<!DOCTYPE html>
 <body>
 <div class="wrap">
 
+  <!-- INTRO / WELCOME VIEW -->
+  <main id="intro" aria-labelledby="intro-title">
+    <div class="intro-pad">
+      <div class="intro-mascot-wrap">
+        <img src="/favicon.png" alt="PionAir mascot waving hello">
+      </div>
+      <h1 class="intro-title" id="intro-title">Meet PionAir</h1>
+      <p class="intro-body">
+        PionAir is a <b>personalized air quality checker</b> built for New Yorkers. We combine live sensor data from your neighborhood with your health profile — age, conditions, family history — to tell you how today's air is actually affecting <b>you</b>, not just the average person.
+      </p>
+      <p class="intro-body">
+        You'll answer a few quick questions, then get a clear score and simple tips tailored to you. Takes about 30 seconds.
+      </p>
+      <p class="intro-fineprint">
+        <b>Not medical advice.</b> Research prototype. Your answers never leave your device.
+      </p>
+      <button class="intro-cta" id="begin-btn" onclick="startIntake()"
+              aria-label="Begin the PionAir air quality check">Begin</button>
+    </div>
+  </main>
+
   <!-- INTAKE VIEW -->
-  <main id="intake" aria-labelledby="intake-title">
+  <main id="intake" aria-labelledby="intake-title" style="display:none;" aria-hidden="true">
     <div class="intake-pad">
       <h1 class="intake-title" id="intake-title">PionAir Health Checker</h1>
       <p class="intake-sub">See how clean your neighborhood air is and get simple tips tailored to you.</p>
@@ -937,20 +994,14 @@ HTML_PAGE = """<!DOCTYPE html>
       </div>
 
       <div class="q" id="q-loc">6. Where are you?</div>
-      <div class="row-three" role="radiogroup" aria-labelledby="q-loc">
+      <div class="row-two" role="radiogroup" aria-labelledby="q-loc">
         <label class="choice-label"><input type="radio" name="loc_mode" value="address" checked onchange="toggleMode()"><span class="box radio" aria-hidden="true"></span> ZIP/City</label>
         <label class="choice-label"><input type="radio" name="loc_mode" value="device" onchange="toggleMode()"><span class="box radio" aria-hidden="true"></span> Phone GPS</label>
-        <label class="choice-label"><input type="radio" name="loc_mode" value="manual" onchange="toggleMode()"><span class="box radio" aria-hidden="true"></span> Manual AQI</label>
       </div>
       <div id="address-box" style="margin-top: 10px;">
         <input class="input" type="text" id="address_input"
                placeholder="e.g. 10044 or Roosevelt Island, NY" value="10044"
                aria-label="ZIP code or city for the air quality check">
-      </div>
-      <div id="manual-aqi-box" style="margin-top: 10px; display: none;">
-        <input class="input" type="number" id="manual_aqi_input"
-               placeholder="Type AQI (0-500)" value="200" min="0" max="500"
-               aria-label="Manual Air Quality Index value between 0 and 500">
       </div>
 
       <button class="cta" id="submit-btn" onclick="evaluateRisk()"
@@ -1234,7 +1285,26 @@ window.addEventListener('resize', hideInfoPop);
 function toggleMode() {
   const mode = document.querySelector('input[name="loc_mode"]:checked').value;
   document.getElementById('address-box').style.display = mode === 'address' ? 'block' : 'none';
-  document.getElementById('manual-aqi-box').style.display = mode === 'manual' ? 'block' : 'none';
+}
+
+// Transition from the intro/welcome page to the health intake form.
+// The intro only shows on first load; after that, the edit button on
+// the results view goes straight back to the intake form, not here.
+function startIntake() {
+  const intro = document.getElementById('intro');
+  const intake = document.getElementById('intake');
+  if (intro) {
+    intro.style.display = 'none';
+    intro.setAttribute('aria-hidden', 'true');
+  }
+  if (intake) {
+    intake.style.display = 'block';
+    intake.setAttribute('aria-hidden', 'false');
+  }
+  window.scrollTo({ top: 0, behavior: 'instant' });
+  // Move focus to the first form field for keyboard & screen-reader users.
+  const age = document.getElementById('age');
+  if (age) age.focus();
 }
 
 function closeSafetyModal() {
@@ -1319,7 +1389,7 @@ async function refreshResult() {
     // Uses the same Safari-friendly options (low accuracy, 20s timeout, 2-min cache) as the
     // initial submit. Silent failure keeps the cached coords so refresh still works offline.
     if (lastPayload.lat != null && lastPayload.lon != null
-        && lastPayload.manual_aqi == null && lastPayload.query == null) {
+        && lastPayload.query == null) {
       try {
         const pos = await new Promise((resolve, reject) => {
           navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 7000 });
@@ -1401,7 +1471,6 @@ function displayResults(data) {
   const pmSrc = document.getElementById('pm25-src');
   if (data.pm25_source === 'live')              pmSrc.textContent = 'live sensor';
   else if (data.pm25_source === 'neighborhood') pmSrc.textContent = 'neighborhood avg';
-  else if (data.pm25_source === 'manual')       pmSrc.textContent = 'from manual AQI';
   else pmSrc.textContent = '';
 
   // "You" marker on scale
@@ -1495,10 +1564,6 @@ async function evaluateRisk() {
       });
       payload.lat = pos.coords.latitude;
       payload.lon = pos.coords.longitude;
-    } else if (mode === 'manual') {
-      const manualVal = parseFloat(document.getElementById('manual_aqi_input').value);
-      if (isNaN(manualVal) || manualVal < 0) throw new Error('Please enter a valid AQI number (0 to 500).');
-      payload.manual_aqi = manualVal;
     }
 
     lastPayload = payload;   // remember for the refresh button
@@ -1610,7 +1675,6 @@ function populateShareCard(data) {
   // Badge
   let badge = 'Live sensor';
   if (data.aqi_estimated) badge = 'Neighborhood avg';
-  else if (data.pm25_source === 'manual') badge = 'Manual input';
   document.getElementById('sc-badge-text').textContent = badge;
 
   // Mascot + headline
@@ -1795,60 +1859,44 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                 pm25_source = "live"
                 seconds_ago = None
                 sensor_fallback = {"used": False, "sensor_name": None, "distance_mi": None}
-                if "manual_aqi" in payload:
-                    aqi = float(payload["manual_aqi"])
-                    label = f"Manual Input (AQI {aqi:.0f})"
-                    station = "User Simulated Entry"
-                    if aqi <= 50:
-                        approx_pm = (aqi / 50.0) * 9.0
-                    elif aqi <= 100:
-                        approx_pm = 9.0 + ((aqi - 50.0) / 50.0) * 26.4
-                    elif aqi <= 150:
-                        approx_pm = 35.4 + ((aqi - 100.0) / 50.0) * 20.0
-                    elif aqi <= 200:
-                        approx_pm = 55.4 + ((aqi - 150.0) / 50.0) * 70.0
-                    else:
-                        approx_pm = 125.4 + ((aqi - 200.0) / 100.0) * 100.0
-                    pollutant = f"{approx_pm:.1f} µg/m³"
-                    pollutants = {"pm2_5": approx_pm, "o3": None, "no2": None, "pm10": None, "so2": None, "co": None, "owm_aqi_index": None}
-                    model_pm25 = approx_pm
-                    used_fallback_pollutants = True
-                    pm25_source = "manual"
+                # Location resolution: either a ZIP/city text query or lat/lon from GPS.
+                # The Manual AQI path was removed from the UI, so the only two options now
+                # are address-based geocoding and device geolocation coordinates.
+                used_fallback_pollutants = False
+                if "query" in payload:
+                    lat, lon, label = geocode_address(payload["query"])
                 else:
-                    if "query" in payload:
-                        lat, lon, label = geocode_address(payload["query"])
-                    else:
-                        lat = payload["lat"]
-                        lon = payload["lon"]
-                        label = f"Your Location ({lat:.3f}, {lon:.3f})"
+                    lat = payload["lat"]
+                    lon = payload["lon"]
+                    label = f"Your Location ({lat:.3f}, {lon:.3f})"
 
-                    ctx = nyc_context(lat, lon, zip_hint=payload.get("query"))
+                ctx = nyc_context(lat, lon, zip_hint=payload.get("query"))
 
-                    try:
-                        aqi, station, pollutant, epa_pm25, humidity, seconds_ago, sensor_fallback = fetch_purpleair_aqi(lat, lon)
-                        live_pm25 = epa_pm25
-                    except Exception as sensor_exc:
-                        if not ctx:
-                            raise DataUnavailable(str(sensor_exc)) from sensor_exc
-                        print(f"[PurpleAir] {sensor_exc} -> using NYC neighborhood average for {ctx['name']}")
-                        epa_pm25 = ctx["pm25_annual_mean"]
-                        aqi = pm25_to_aqi(epa_pm25)
-                        station = f"{ctx['name']} neighborhood average (no live sensor)"
-                        pollutant = f"{epa_pm25:.1f} µg/m³"
-                        humidity = None
-                        aqi_estimated = True
-                        pm25_source = "neighborhood"
+                try:
+                    aqi, station, pollutant, epa_pm25, humidity, seconds_ago, sensor_fallback = fetch_purpleair_aqi(lat, lon)
+                    live_pm25 = epa_pm25
+                except Exception as sensor_exc:
+                    if not ctx:
+                        raise DataUnavailable(str(sensor_exc)) from sensor_exc
+                    print(f"[PurpleAir] {sensor_exc} -> using NYC neighborhood average for {ctx['name']}")
+                    epa_pm25 = ctx["pm25_annual_mean"]
+                    aqi = pm25_to_aqi(epa_pm25)
+                    station = f"{ctx['name']} neighborhood average (no live sensor)"
+                    pollutant = f"{epa_pm25:.1f} µg/m³"
+                    humidity = None
+                    aqi_estimated = True
+                    pm25_source = "neighborhood"
 
-                    model_pm25 = epa_pm25
+                model_pm25 = epa_pm25
 
-                    try:
-                        pollutants = fetch_openweather_pollutants(lat, lon)
-                        used_fallback_pollutants = False
-                    except Exception:
-                        pollutants = {"pm2_5": epa_pm25, "o3": None, "no2": None, "pm10": None, "so2": None, "co": None, "owm_aqi_index": None}
-                        used_fallback_pollutants = True
+                try:
+                    pollutants = fetch_openweather_pollutants(lat, lon)
+                    used_fallback_pollutants = False
+                except Exception:
+                    pollutants = {"pm2_5": epa_pm25, "o3": None, "no2": None, "pm10": None, "so2": None, "co": None, "owm_aqi_index": None}
+                    used_fallback_pollutants = True
 
-                    pollutants["pm2_5"] = epa_pm25
+                pollutants["pm2_5"] = epa_pm25
 
                 prob, level, color, label_text, headline, advisory, model_level, meter_prob = compute_detailed_risk(
                     payload["age"],
