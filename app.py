@@ -57,14 +57,9 @@ WALL_RATE_LIMIT_SECONDS = 60
 # Hard cap on how many entries the wall holds in memory at once. Older ones are
 # evicted when a new submission would push past this limit.
 WALL_MAX_ENTRIES = 500
-# A tiny blocklist for the first-name field. This is a minimum viable filter —
-# the goal is to catch common test inputs and obvious slurs without claiming to
-# be exhaustive. For a real public deployment, swap for a maintained wordlist.
-NAME_BLOCKLIST_SUBSTRINGS = {
-    "test", "admin", "null", "undefined", "n/a", "none",
-    "fuck", "shit", "bitch", "nigg", "faggot", "slut", "whore", "cunt",
-    "retard", "kike", "chink", "spic", "tranny",
-}
+# No profanity / name blocklist. Removed by request — in-person monitoring at
+# the booth is the actual moderation strategy. Submissions are still validated
+# on length and allowed characters below.
 
 
 def _print_startup_diagnostics():
@@ -403,10 +398,6 @@ def _is_name_acceptable(name: str) -> tuple[bool, str]:
     # Require at least one letter; allow spaces, hyphens, apostrophes, periods.
     if not re.match(r"^[A-Za-z][A-Za-z .'\-]*$", stripped):
         return False, "Name can use letters, spaces, hyphens, apostrophes, and periods."
-    lowered = stripped.lower()
-    for bad in NAME_BLOCKLIST_SUBSTRINGS:
-        if bad in lowered:
-            return False, "That name isn't accepted. Please use a real first name or initials."
     return True, ""
 
 
@@ -1938,25 +1929,14 @@ function closeWallSubmit() {
   modal.setAttribute('aria-hidden', 'true');
 }
 
-// Minimal client-side profanity filter — same substrings as the server's list
-// so the user gets instant feedback for obvious cases. Server is still the
-// source of truth; anything that slips past this will be rejected by the API.
-const WALL_NAME_BLOCKLIST = [
-  'test','admin','null','undefined',
-  'fuck','shit','bitch','nigg','faggot','slut','whore','cunt',
-  'retard','kike','chink','spic','tranny',
-];
-
+// No profanity filter. Validation enforces length and allowed characters only;
+// moderation is handled in person at the booth with the Reset button.
 function validateWallName(name) {
   const stripped = (name || '').trim();
   if (!stripped) return "Please enter a first name.";
   if (stripped.length > 20) return "Max 20 characters.";
   if (!/^[A-Za-z][A-Za-z .'-]*$/.test(stripped)) {
     return "Letters, spaces, hyphens, apostrophes, and periods only.";
-  }
-  const low = stripped.toLowerCase();
-  for (const bad of WALL_NAME_BLOCKLIST) {
-    if (low.includes(bad)) return "Please use a real first name or initials.";
   }
   return null;
 }
