@@ -718,6 +718,21 @@ HTML_PAGE = """<!DOCTYPE html>
     .intake-pad { padding: 20px 22px 28px; }
     .intake-title { font-size: 26px; font-weight: 800; letter-spacing: -0.01em; margin: 10px 0 6px; line-height: 1.2; }
     .intake-sub { font-size: 13px; color: var(--ink-soft); margin-bottom: 22px; line-height: 1.45; }
+    /* Required-field asterisk and the "Optional" tag next to question headings */
+    .req { color: #c0392b; font-weight: 800; margin-left: 2px; }
+    .optional-tag {
+      display: inline-block; margin-left: 6px;
+      font-size: 11px; font-weight: 700; color: var(--ink-soft);
+      background: var(--surface); padding: 2px 8px; border-radius: 999px;
+      letter-spacing: 0.04em; text-transform: uppercase;
+    }
+    /* Red outline + message when a required field fails validation */
+    .input.has-error { border-color: #c0392b; background: #fff4f1; }
+    .field-group-error {
+      font-size: 12px; font-weight: 700; color: #c0392b;
+      margin: 6px 0 2px; min-height: 1em;
+    }
+    .choice-label.has-error { border-color: #c0392b; background: #fff4f1; }
 
     /* ---------- intro / welcome page ---------- */
     #intro { display: block; }
@@ -1158,22 +1173,23 @@ HTML_PAGE = """<!DOCTYPE html>
       <h1 class="intake-title" id="intake-title">PionAir Health Checker</h1>
       <p class="intake-sub">See how clean your neighborhood air is and get simple tips tailored to you.</p>
 
-      <div class="q" id="q-age">1. What is your age?</div>
-      <input class="input" type="number" id="age" value="50" min="18" max="120"
-             aria-labelledby="q-age" aria-describedby="age-hint">
+      <div class="q" id="q-age">1. What is your age? <span class="req" aria-hidden="true">*</span></div>
+      <input class="input" type="number" id="age" min="18" max="120"
+             placeholder="Enter your age (18–120)" required
+             aria-labelledby="q-age" aria-describedby="age-hint" aria-required="true">
       <span id="age-hint" class="visually-hidden">Enter a number between 18 and 120.</span>
 
-      <div class="q" id="q-sex">2. What is your sex?</div>
-      <div class="row-two" role="radiogroup" aria-labelledby="q-sex">
-        <label class="choice-label"><input type="radio" name="sex" value="female" checked><span class="box radio" aria-hidden="true"></span> Female</label>
-        <label class="choice-label"><input type="radio" name="sex" value="male"><span class="box radio" aria-hidden="true"></span> Male</label>
+      <div class="q" id="q-sex">2. What is your sex? <span class="req" aria-hidden="true">*</span></div>
+      <div class="row-two" role="radiogroup" aria-labelledby="q-sex" aria-required="true">
+        <label class="choice-label"><input type="radio" name="sex" value="female" required><span class="box radio" aria-hidden="true"></span> Female</label>
+        <label class="choice-label"><input type="radio" name="sex" value="male" required><span class="box radio" aria-hidden="true"></span> Male</label>
       </div>
       <div class="row-two" style="margin-top: 8px;" role="radiogroup" aria-labelledby="q-sex">
-        <label class="choice-label"><input type="radio" name="sex" value="intersex"><span class="box radio" aria-hidden="true"></span> Intersex</label>
-        <label class="choice-label"><input type="radio" name="sex" value="prefer_not_say"><span class="box radio" aria-hidden="true"></span> Prefer not to say</label>
+        <label class="choice-label"><input type="radio" name="sex" value="intersex" required><span class="box radio" aria-hidden="true"></span> Intersex</label>
+        <label class="choice-label"><input type="radio" name="sex" value="prefer_not_say" required><span class="box radio" aria-hidden="true"></span> Prefer not to say</label>
       </div>
 
-      <div class="q" id="q-conditions">3. Tap any health conditions you have:</div>
+      <div class="q" id="q-conditions">3. Tap any health conditions you have: <span class="optional-tag">Optional</span></div>
       <div role="group" aria-labelledby="q-conditions">
         <label class="choice-label"><input type="checkbox" id="hypertension"><span class="box" aria-hidden="true"></span> High Blood Pressure</label>
         <label class="choice-label"><input type="checkbox" id="heart"><span class="box" aria-hidden="true"></span> Heart Conditions (chest pain or prior heart issues)</label>
@@ -1183,27 +1199,27 @@ HTML_PAGE = """<!DOCTYPE html>
         <label class="choice-label"><input type="checkbox" id="fam_smoke"><span class="box" aria-hidden="true"></span> Secondhand Smoke (someone smokes at home)</label>
       </div>
 
-      <div class="q" id="q-smoke">4. What is your smoking status?</div>
-      <div role="radiogroup" aria-labelledby="q-smoke">
-        <label class="choice-label"><input type="radio" name="smoke_status" value="never" checked><span class="box radio" aria-hidden="true"></span> Never smoked tobacco</label>
-        <label class="choice-label"><input type="radio" name="smoke_status" value="former"><span class="box radio" aria-hidden="true"></span> Used to smoke (quit 5+ years ago)</label>
-        <label class="choice-label"><input type="radio" name="smoke_status" value="current"><span class="box radio" aria-hidden="true"></span> I currently smoke tobacco</label>
+      <div class="q" id="q-smoke">4. What is your smoking status? <span class="req" aria-hidden="true">*</span></div>
+      <div role="radiogroup" aria-labelledby="q-smoke" aria-required="true">
+        <label class="choice-label"><input type="radio" name="smoke_status" value="never" required><span class="box radio" aria-hidden="true"></span> Never smoked tobacco</label>
+        <label class="choice-label"><input type="radio" name="smoke_status" value="former" required><span class="box radio" aria-hidden="true"></span> Used to smoke (quit 5+ years ago)</label>
+        <label class="choice-label"><input type="radio" name="smoke_status" value="current" required><span class="box radio" aria-hidden="true"></span> I currently smoke tobacco</label>
       </div>
 
-      <div class="q" id="q-ac">5. Do you have air conditioning indoors?</div>
-      <div class="row-two" role="radiogroup" aria-labelledby="q-ac">
-        <label class="choice-label"><input type="radio" name="has_ac" value="yes" checked><span class="box radio" aria-hidden="true"></span> Yes, I have A/C</label>
-        <label class="choice-label"><input type="radio" name="has_ac" value="no"><span class="box radio" aria-hidden="true"></span> No A/C</label>
+      <div class="q" id="q-ac">5. Do you have air conditioning indoors? <span class="req" aria-hidden="true">*</span></div>
+      <div class="row-two" role="radiogroup" aria-labelledby="q-ac" aria-required="true">
+        <label class="choice-label"><input type="radio" name="has_ac" value="yes" required><span class="box radio" aria-hidden="true"></span> Yes, I have A/C</label>
+        <label class="choice-label"><input type="radio" name="has_ac" value="no" required><span class="box radio" aria-hidden="true"></span> No A/C</label>
       </div>
 
-      <div class="q" id="q-loc">6. Where are you?</div>
-      <div class="row-two" role="radiogroup" aria-labelledby="q-loc">
-        <label class="choice-label"><input type="radio" name="loc_mode" value="address" checked onchange="toggleMode()"><span class="box radio" aria-hidden="true"></span> ZIP/City</label>
+      <div class="q" id="q-loc">6. Where are you? <span class="req" aria-hidden="true">*</span></div>
+      <div class="row-two" role="radiogroup" aria-labelledby="q-loc" aria-required="true">
+        <label class="choice-label"><input type="radio" name="loc_mode" value="address" onchange="toggleMode()"><span class="box radio" aria-hidden="true"></span> ZIP/City</label>
         <label class="choice-label"><input type="radio" name="loc_mode" value="device" onchange="toggleMode()"><span class="box radio" aria-hidden="true"></span> Phone GPS</label>
       </div>
-      <div id="address-box" style="margin-top: 10px;">
+      <div id="address-box" style="margin-top: 10px; display: none;">
         <input class="input" type="text" id="address_input"
-               placeholder="e.g. 10044 or Roosevelt Island, NY" value="10044"
+               placeholder="e.g. 10044 or Roosevelt Island, NY"
                aria-label="ZIP code or city for the air quality check">
       </div>
 
@@ -1518,9 +1534,34 @@ window.addEventListener('scroll', hideInfoPop, true);
 window.addEventListener('resize', hideInfoPop);
 
 function toggleMode() {
-  const mode = document.querySelector('input[name="loc_mode"]:checked').value;
+  const checked = document.querySelector('input[name="loc_mode"]:checked');
+  const mode = checked ? checked.value : null;
   document.getElementById('address-box').style.display = mode === 'address' ? 'block' : 'none';
+  // Since the user has now made a choice, clear any error highlighting on the
+  // location mode group.
+  document.querySelectorAll('input[name="loc_mode"]').forEach(r => {
+    const lbl = r.closest('.choice-label');
+    if (lbl) lbl.classList.remove('has-error');
+  });
 }
+
+// Live-clear error styles the moment the user starts fixing a field, so the
+// red outlines don't linger until they tap Submit again.
+document.addEventListener('input', (e) => {
+  if (e.target && e.target.classList && e.target.classList.contains('has-error')) {
+    e.target.classList.remove('has-error');
+  }
+});
+document.addEventListener('change', (e) => {
+  if (!e.target || !e.target.name) return;
+  // When a radio in an error-marked group is picked, clear the group's error.
+  if (e.target.type === 'radio') {
+    document.querySelectorAll(`input[name="${e.target.name}"]`).forEach(r => {
+      const lbl = r.closest('.choice-label');
+      if (lbl) lbl.classList.remove('has-error');
+    });
+  }
+});
 
 // Transition from the intro/welcome page to the health intake form.
 // The intro only shows on first load; after that, the edit button on
@@ -1765,9 +1806,73 @@ function displayResults(data) {
   }
 }
 
+// Validates all required intake fields. Attaches/removes the `.has-error`
+// class on inputs and radio labels so the user sees exactly which question is
+// missing. Returns the first missing-field element so we can scroll/focus it,
+// or null if every required field is answered.
+function validateIntake() {
+  // Clear any previous error visuals before re-checking.
+  document.querySelectorAll('.input.has-error').forEach(el => el.classList.remove('has-error'));
+  document.querySelectorAll('.choice-label.has-error').forEach(el => el.classList.remove('has-error'));
+
+  const problems = [];
+
+  // Age
+  const ageEl = document.getElementById('age');
+  const ageVal = parseInt(ageEl.value, 10);
+  if (isNaN(ageVal) || ageVal < 18 || ageVal > 120) {
+    ageEl.classList.add('has-error');
+    problems.push({ el: ageEl, msg: 'Please enter your age (18–120).' });
+  }
+
+  // Each required radio group: if nothing is :checked, flag every choice in
+  // the group so the box outline clearly points at the missing answer.
+  const radioGroups = [
+    { name: 'sex',          label: 'Please choose your sex.' },
+    { name: 'smoke_status', label: 'Please choose your smoking status.' },
+    { name: 'has_ac',       label: 'Please answer the A/C question.' },
+    { name: 'loc_mode',     label: 'Please pick where you are: ZIP/City or Phone GPS.' },
+  ];
+  for (const g of radioGroups) {
+    const radios = document.querySelectorAll(`input[name="${g.name}"]`);
+    const anyChecked = Array.from(radios).some(r => r.checked);
+    if (!anyChecked) {
+      radios.forEach(r => {
+        const lbl = r.closest('.choice-label');
+        if (lbl) lbl.classList.add('has-error');
+      });
+      if (radios[0]) problems.push({ el: radios[0], msg: g.label });
+    }
+  }
+
+  // Location-mode-dependent sub-field
+  const mode = (document.querySelector('input[name="loc_mode"]:checked') || {}).value;
+  if (mode === 'address') {
+    const q = document.getElementById('address_input');
+    if (!q.value.trim()) {
+      q.classList.add('has-error');
+      problems.push({ el: q, msg: 'Please enter a ZIP code or city name.' });
+    }
+  }
+
+  return problems;
+}
+
 async function evaluateRisk() {
   const btn = document.getElementById('submit-btn');
   const status = document.getElementById('status');
+
+  // Run required-field validation BEFORE anything else. If something is missing,
+  // surface a clear message, scroll to the first offending field, and bail.
+  const problems = validateIntake();
+  if (problems.length) {
+    const first = problems[0];
+    status.textContent = first.msg + (problems.length > 1 ? ` (${problems.length} fields need an answer.)` : '');
+    first.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    try { first.el.focus({ preventScroll: true }); } catch (_) {}
+    return;
+  }
+
   const mode = document.querySelector('input[name="loc_mode"]:checked').value;
 
   btn.disabled = true;
